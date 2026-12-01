@@ -398,14 +398,9 @@ function initDatabase() {
 
 
         
-        // Check if products exist, otherwise seed
+        // قاعدة البيانات تبدأ نظيفة بدون أي أصناف وهمية تلقائية (يتم إضافة البضاعة من لوحة التحكم فقط)
         db.get("SELECT COUNT(*) as count FROM products", (err, row) => {
-            if (row && row.count === 0) {
-                console.log("Seeding initial products & zones from seed_data.json...");
-                seedInitialData();
-            } else {
-                console.log(`Database ready. Current products count: ${row ? row.count : 0}`);
-            }
+            console.log(`Database ready. Current products count: ${row ? row.count : 0}`);
         });
 
         });
