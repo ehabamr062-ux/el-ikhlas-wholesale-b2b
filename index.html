@@ -1580,7 +1580,10 @@
             <section class="erp-view" id="viewExpenses">
                 <div class="section-header-row">
                     <div class="section-title"><i class="fa-solid fa-money-bill-wave" style="color: var(--brand-green);"></i> <span>تسجيل وحساب المصاريف التشغيلية اليومية</span></div>
-                    <button class="btn-action" onclick="openAddExpenseModal()"><i class="fa-solid fa-plus"></i> إضافة بند مصروف</button>
+                    <div style="display:flex; gap:8px;">
+                        <button class="btn-action" style="background:#334155;" onclick="openExpCategoriesModal()"><i class="fa-solid fa-tags"></i> فئات المصروفات</button>
+                        <button class="btn-action" onclick="openAddExpenseModal()"><i class="fa-solid fa-plus"></i> إضافة بند مصروف</button>
+                    </div>
                 </div>
                 <div class="data-table-container">
                     <table class="erp-table">
@@ -2100,11 +2103,37 @@
                  النافذة 31: إعدادات المتجر (View Store Settings)
                  ---------------------------------------------------- -->
             <section class="erp-view" id="viewStoreSettings">
-                <div class="section-header-row"><div class="section-title"><i class="fa-solid fa-shop" style="color: var(--brand-green);"></i> <span>إعدادات المتجر والهوية الرسمية</span></div></div>
-                <div class="inventory-info-card">
-                    <div>
-                        <div class="inv-text-title">مشروع الإخلاص للجملة والتوزيع</div>
-                        <p style="color: var(--slate-500); margin-top: 4px;">النشاط: تجارة وتوزيع السلع الغذائية بالجملة • المقر: كفر حمزة - مركز الخانكة - القليوبية</p>
+                <div class="section-header-row">
+                    <div class="section-title"><i class="fa-solid fa-shop" style="color: var(--brand-green);"></i> <span>إعدادات المتجر وتطبيق التاجر والنسخ الاحتياطي</span></div>
+                    <button class="btn-action" onclick="saveStoreSettings()"><i class="fa-solid fa-save"></i> حفظ الإعدادات</button>
+                </div>
+                <div class="inventory-info-card" style="display:block;">
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px;">
+                        <div class="form-group">
+                            <label class="form-label">اسم المتجر / المنظومة (يظهر للتجار):</label>
+                            <input type="text" id="setStoreName" class="form-input" placeholder="مثال: الإخلاص للجملة والتوزيع">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">الحد الأدنى للطلبية (ج.م):</label>
+                            <input type="number" id="setMinOrder" class="form-input" placeholder="0">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">حد التوصيل المجاني (ج.م):</label>
+                            <input type="number" id="setFreeDelivery" class="form-input" placeholder="0">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">هاتف خدمة العملاء:</label>
+                            <input type="text" id="setContactPhone" class="form-input" placeholder="010xxxxxxxx">
+                        </div>
+                        <div class="form-group" style="grid-column:1 / -1;">
+                            <label class="form-label">المقر الرئيسي / العنوان:</label>
+                            <input type="text" id="setHeadquarters" class="form-input" placeholder="العنوان الرسمي للمخزن">
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; padding-top:14px; border-top:1px solid var(--slate-200);">
+                        <button class="btn-action" onclick="saveStoreSettings()"><i class="fa-solid fa-check"></i> حفظ وتطبيق على تطبيق التاجر فوراً</button>
+                        <button class="btn-action" style="background:#0284c7;" onclick="triggerTelegramBackup()"><i class="fa-brands fa-telegram"></i> إرسال نسخة احتياطية إلى تليجرام</button>
+                        <a href="/api/admin/backup" target="_blank" class="btn-action" style="background:#334155; text-decoration:none;"><i class="fa-solid fa-download"></i> تنزيل نسخة SQLite</a>
                     </div>
                 </div>
             </section>
@@ -2315,10 +2344,11 @@
     <div class="modal-overlay" id="addExpenseModal">
         <div class="modal-box">
             <div class="modal-header">
-                <div style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-money-bill-wave"></i> تسجيل مصروف تشغيلي جديد</div>
+                <div id="expModalTitle" style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-money-bill-wave"></i> تسجيل مصروف تشغيلي جديد</div>
                 <button onclick="closeModal('addExpenseModal')" style="background:none; border:none; color:white; font-size:1.3rem; cursor:pointer;">&times;</button>
             </div>
             <div class="modal-body">
+                <input type="hidden" id="editExpId" value="">
                 <div class="form-group">
                     <label class="form-label">بند المصروف:</label>
                     <input type="text" id="newExpTitle" class="form-input" placeholder="مثال: بنزين تروسيكل خط كفر حمزة، تغيير زيت...">
@@ -2326,14 +2356,7 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div class="form-group">
                         <label class="form-label">فئة المصروف:</label>
-                        <select id="newExpCategory" class="form-input">
-                            <option value="وقود وبنزين تروسيكل">وقود وبنزين تروسيكل</option>
-                            <option value="صيانة وقطع غيار">صيانة وقطع غيار</option>
-                            <option value="عمالة وتحميل وتفريغ">عمالة وتحميل وتفريغ</option>
-                            <option value="فواتير وكهرباء ومياه">فواتير وكهرباء ومياه</option>
-                            <option value="بوفيه ومستلزمات مكتبية">بوفيه ومستلزمات مكتبية</option>
-                            <option value="مصاريف تشغيلية أخرى">مصاريف تشغيلية أخرى</option>
-                        </select>
+                        <select id="newExpCategory" class="form-input"></select>
                     </div>
                     <div class="form-group">
                         <label class="form-label">المبلغ (ج.م):</label>
@@ -2345,8 +2368,25 @@
                     <input type="text" id="newExpNotes" class="form-input" placeholder="تفاصيل الفاتورة أو إيصال الصرف">
                 </div>
                 <button class="btn-action" onclick="saveNewExpense()" style="width:100%; justify-content:center; margin-top:10px; padding:12px;">
-                    <i class="fa-solid fa-check"></i> تسجيل المصروف وخصمه من الأرباح
+                    <i class="fa-solid fa-check"></i> حفظ المصروف
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: إدارة فئات المصروفات -->
+    <div class="modal-overlay" id="manageExpCatsModal">
+        <div class="modal-box">
+            <div class="modal-header">
+                <div style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-tags"></i> إدارة فئات المصروفات</div>
+                <button onclick="closeModal('manageExpCatsModal')" style="background:none; border:none; color:white; font-size:1.3rem; cursor:pointer;">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex; gap:8px; margin-bottom:12px;">
+                    <input type="text" id="newExpCatNameInput" class="form-input" placeholder="اسم الفئة الجديدة...">
+                    <button class="btn-action" onclick="addExpenseCategory()"><i class="fa-solid fa-plus"></i> إضافة</button>
+                </div>
+                <div id="expCatsListBox" style="display:flex; flex-direction:column; gap:6px; max-height:300px; overflow-y:auto;"></div>
             </div>
         </div>
     </div>
@@ -2486,10 +2526,11 @@
     <div class="modal-overlay" id="addBranchModal">
         <div class="modal-box">
             <div class="modal-header">
-                <div style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-store"></i> إضافة فرع ومستودع توزيع جديد</div>
+                <div id="branchModalTitle" style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-store"></i> إضافة فرع ومستودع توزيع جديد</div>
                 <button onclick="closeModal('addBranchModal')" style="background:none; border:none; color:white; font-size:1.3rem; cursor:pointer;">&times;</button>
             </div>
             <div class="modal-body">
+                <input type="hidden" id="editBranchId" value="">
                 <div class="form-group">
                     <label class="form-label">اسم الفرع / النقطة:</label>
                     <input type="text" id="newBranchName" class="form-input" placeholder="مثال: نقطة توزيع شبين القناطر">
@@ -3449,6 +3490,7 @@
             else if (viewId === 'viewInventory') loadAudits();
             else if (viewId === 'viewTransfers') loadTransfers();
             else if (viewId === 'viewBranches' || viewId === 'viewBranchStock') loadBranches();
+            else if (viewId === 'viewStoreSettings') loadStoreSettings();
             else if (viewId === 'viewEmployees') loadEmployees();
             else if (viewId === 'viewTasks') loadTasksList();
             else if (viewId === 'viewCities') loadCities();
@@ -5088,6 +5130,65 @@ ${itemsText}
         // ==========================================
         // 9. المصاريف التشغيلية (Expenses)
         // ==========================================
+        let cachedExpenses = [];
+        let cachedExpCategories = [];
+
+        async function loadExpenseCategories() {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/expense-categories`, { headers: getAdminAuthHeaders() });
+                cachedExpCategories = await res.json();
+                const sel = document.getElementById('newExpCategory');
+                if (sel && Array.isArray(cachedExpCategories)) {
+                    sel.innerHTML = cachedExpCategories.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
+                }
+                const box = document.getElementById('expCatsListBox');
+                if (box && Array.isArray(cachedExpCategories)) {
+                    box.innerHTML = cachedExpCategories.map(c => `
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; background:#f8fafc; border-radius:8px; border:1px solid #e2e8f0;">
+                            <strong>${escapeHtml(c.name)}</strong>
+                            <div style="display:flex; gap:6px;">
+                                <button onclick="editExpenseCategory(${c.id}, '${escapeHtml(c.name)}')" style="padding:4px 8px; background:#eff6ff; color:#1d4ed8; border:none; border-radius:6px; cursor:pointer;"><i class="fa-solid fa-pen"></i></button>
+                                <button onclick="deleteExpenseCategory(${c.id})" style="padding:4px 8px; background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; cursor:pointer;"><i class="fa-solid fa-trash"></i></button>
+                            </div>
+                        </div>
+                    `).join('');
+                }
+            } catch (_) {}
+        }
+
+        function openExpCategoriesModal() {
+            loadExpenseCategories();
+            document.getElementById('manageExpCatsModal').style.display = 'flex';
+        }
+
+        async function addExpenseCategory() {
+            const name = document.getElementById('newExpCatNameInput').value.trim();
+            if (!name) return;
+            const res = await fetch(`${API_BASE}/api/admin/expense-categories`, {
+                method: 'POST', headers: getAdminAuthHeaders(), body: JSON.stringify({ name })
+            });
+            const data = await res.json();
+            if (data.success) { document.getElementById('newExpCatNameInput').value = ''; loadExpenseCategories(); }
+            else alert(data.error || 'تعذر الإضافة');
+        }
+
+        async function editExpenseCategory(id, oldName) {
+            const name = prompt('تعديل اسم فئة المصروف:', oldName || '');
+            if (!name || !name.trim()) return;
+            await fetch(`${API_BASE}/api/admin/expense-categories/${id}`, {
+                method: 'PUT', headers: getAdminAuthHeaders(), body: JSON.stringify({ name: name.trim() })
+            });
+            loadExpenseCategories();
+        }
+
+        async function deleteExpenseCategory(id) {
+            if (!confirm('حذف هذه الفئة؟')) return;
+            await fetch(`${API_BASE}/api/admin/expense-categories/${id}`, {
+                method: 'DELETE', headers: getAdminAuthHeaders()
+            });
+            loadExpenseCategories();
+        }
+
         async function loadExpenses() {
             const tbody = document.getElementById('expensesTableBody');
             if (!tbody) return;
@@ -5096,11 +5197,12 @@ ${itemsText}
                     headers: getAdminAuthHeaders()
                 });
                 const expenses = await res.json();
+                cachedExpenses = Array.isArray(expenses) ? expenses : [];
                 let totalExp = 0;
-                if (!expenses.length) {
+                if (!cachedExpenses.length) {
                     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--slate-400);">لا توجد مصاريف مسجلة حتى الآن</td></tr>';
                 } else {
-                    tbody.innerHTML = expenses.map(e => {
+                    tbody.innerHTML = cachedExpenses.map(e => {
                         totalExp += Number(e.amount) || 0;
                         return `
                             <tr>
@@ -5109,8 +5211,11 @@ ${itemsText}
                                 <td style="font-weight:800; color:var(--danger);">${Number(e.amount).toLocaleString('ar-EG')} ج.م</td>
                                 <td><small>${escapeHtml(e.expense_date || '')}</small></td>
                                 <td><small style="color:var(--slate-500);">${escapeHtml(e.notes || '-')}</small></td>
-                                <td>
-                                    <button onclick="deleteExpense(${e.id})" style="padding:4px 8px; background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; cursor:pointer;">
+                                <td style="display:flex; gap:6px;">
+                                    <button onclick="openEditExpenseModal(${e.id})" style="padding:4px 8px; background:#eff6ff; color:#1d4ed8; border:none; border-radius:6px; cursor:pointer;" title="تعديل">
+                                        <i class="fa-solid fa-pen"></i>
+                                    </button>
+                                    <button onclick="deleteExpense(${e.id})" style="padding:4px 8px; background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; cursor:pointer;" title="حذف">
                                         <i class="fa-solid fa-trash"></i>
                                     </button>
                                 </td>
@@ -5123,11 +5228,31 @@ ${itemsText}
             } catch (_) {}
         }
 
-        function openAddExpenseModal() {
+        async function openAddExpenseModal() {
+            await loadExpenseCategories();
+            document.getElementById('editExpId').value = '';
+            document.getElementById('expModalTitle').innerHTML = '<i class="fa-solid fa-money-bill-wave"></i> تسجيل مصروف تشغيلي جديد';
+            document.getElementById('newExpTitle').value = '';
+            document.getElementById('newExpAmount').value = '';
+            document.getElementById('newExpNotes').value = '';
+            document.getElementById('addExpenseModal').style.display = 'flex';
+        }
+
+        async function openEditExpenseModal(id) {
+            const e = cachedExpenses.find(x => x.id === id);
+            if (!e) return;
+            await loadExpenseCategories();
+            document.getElementById('editExpId').value = e.id;
+            document.getElementById('expModalTitle').innerHTML = '<i class="fa-solid fa-pen"></i> تعديل المصروف';
+            document.getElementById('newExpTitle').value = e.title || '';
+            document.getElementById('newExpCategory').value = e.category || '';
+            document.getElementById('newExpAmount').value = e.amount || '';
+            document.getElementById('newExpNotes').value = e.notes || '';
             document.getElementById('addExpenseModal').style.display = 'flex';
         }
 
         async function saveNewExpense() {
+            const editId = document.getElementById('editExpId').value.trim();
             const title = document.getElementById('newExpTitle').value.trim();
             const category = document.getElementById('newExpCategory').value;
             const amount = parseFloat(document.getElementById('newExpAmount').value);
@@ -5137,14 +5262,16 @@ ${itemsText}
                 return;
             }
             try {
-                const res = await fetch(`${API_BASE}/api/admin/expenses`, {
-                    method: 'POST',
+                const url = editId ? `${API_BASE}/api/admin/expenses/${editId}` : `${API_BASE}/api/admin/expenses`;
+                const method = editId ? 'PUT' : 'POST';
+                const res = await fetch(url, {
+                    method,
                     headers: getAdminAuthHeaders(),
                     body: JSON.stringify({ title, category, amount, notes })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    alert('✅ تم تسجيل المصروف وخصمه تلقائياً من صافي الأرباح');
+                    alert(editId ? '✅ تم تعديل المصروف بنجاح' : '✅ تم تسجيل المصروف وخصمه تلقائياً من صافي الأرباح');
                     closeModal('addExpenseModal');
                     document.getElementById('newExpTitle').value = '';
                     document.getElementById('newExpAmount').value = '';
@@ -5152,7 +5279,7 @@ ${itemsText}
                     loadExpenses();
                     loadStats();
                 } else {
-                    alert('خطأ: ' + (data.error || 'تعذر التسجيل'));
+                    alert('خطأ: ' + (data.error || 'تعذر الحفظ'));
                 }
             } catch (_) {
                 alert('تعذر تسجيل المصروف');
@@ -5455,6 +5582,7 @@ ${itemsText}
         // ==========================================
         // 13. الفروع ومستودعات التوزيع (Branches)
         // ==========================================
+        let cachedBranches = [];
         async function loadBranches() {
             const container = document.getElementById('branchesGridContainer');
             try {
@@ -5462,12 +5590,13 @@ ${itemsText}
                     headers: getAdminAuthHeaders()
                 });
                 const branches = await res.json();
+                cachedBranches = Array.isArray(branches) ? branches : [];
                 if (container) {
-                    if (!branches.length) {
+                    if (!cachedBranches.length) {
                         container.innerHTML = '<div style="color:var(--slate-400); text-align:center; grid-column:1/-1;">لا توجد فروع مسجلة</div>';
                         return;
                     }
-                    container.innerHTML = branches.map(b => `
+                    container.innerHTML = cachedBranches.map(b => `
                         <div class="product-item-card">
                             <div class="product-img-box" style="height:90px; font-size:2rem; color:var(--brand-green-dark);">
                                 <i class="fa-solid fa-store"></i>
@@ -5482,9 +5611,14 @@ ${itemsText}
                             <div style="font-size:0.85rem; font-weight:700; color:var(--brand-green-dark); margin-bottom:12px;">
                                 السعة التخزينية: ${b.capacity_cartons || 1000} كرتونة
                             </div>
-                            <button onclick="deleteBranch(${b.id})" style="padding:6px 12px; background:#fee2e2; color:#b91c1c; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem; align-self:flex-start;">
-                                <i class="fa-solid fa-trash"></i> حذف
-                            </button>
+                            <div style="display:flex; gap:6px;">
+                                <button onclick="openEditBranchModal(${b.id})" style="padding:6px 12px; background:#eff6ff; color:#1d4ed8; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem;">
+                                    <i class="fa-solid fa-pen"></i> تعديل
+                                </button>
+                                <button onclick="deleteBranch(${b.id})" style="padding:6px 12px; background:#fee2e2; color:#b91c1c; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem;">
+                                    <i class="fa-solid fa-trash"></i> حذف
+                                </button>
+                            </div>
                         </div>
                     `).join('');
                 }
@@ -5492,10 +5626,31 @@ ${itemsText}
         }
 
         function openAddBranchModal() {
+            document.getElementById('editBranchId').value = '';
+            document.getElementById('branchModalTitle').innerHTML = '<i class="fa-solid fa-store"></i> إضافة فرع ومستودع توزيع جديد';
+            document.getElementById('newBranchName').value = '';
+            document.getElementById('newBranchLocation').value = '';
+            document.getElementById('newBranchManager').value = '';
+            document.getElementById('newBranchPhone').value = '';
+            document.getElementById('newBranchCapacity').value = '1000';
+            document.getElementById('addBranchModal').style.display = 'flex';
+        }
+
+        function openEditBranchModal(id) {
+            const b = cachedBranches.find(x => x.id === id);
+            if (!b) return;
+            document.getElementById('editBranchId').value = b.id;
+            document.getElementById('branchModalTitle').innerHTML = '<i class="fa-solid fa-pen"></i> تعديل بيانات الفرع';
+            document.getElementById('newBranchName').value = b.name || '';
+            document.getElementById('newBranchLocation').value = b.location || '';
+            document.getElementById('newBranchManager').value = b.manager_name || '';
+            document.getElementById('newBranchPhone').value = b.phone || '';
+            document.getElementById('newBranchCapacity').value = b.capacity_cartons || 1000;
             document.getElementById('addBranchModal').style.display = 'flex';
         }
 
         async function saveNewBranch() {
+            const editId = document.getElementById('editBranchId').value.trim();
             const name = document.getElementById('newBranchName').value.trim();
             const location = document.getElementById('newBranchLocation').value.trim();
             const manager_name = document.getElementById('newBranchManager').value.trim();
@@ -5508,24 +5663,65 @@ ${itemsText}
             }
 
             try {
-                const res = await fetch(`${API_BASE}/api/admin/branches`, {
-                    method: 'POST',
+                const url = editId ? `${API_BASE}/api/admin/branches/${editId}` : `${API_BASE}/api/admin/branches`;
+                const method = editId ? 'PUT' : 'POST';
+                const res = await fetch(url, {
+                    method,
                     headers: getAdminAuthHeaders(),
                     body: JSON.stringify({ name, location, manager_name, phone, capacity_cartons })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    alert('✅ تمت إضافة الفرع بنجاح');
+                    alert(editId ? '✅ تم تحديث بيانات الفرع بنجاح' : '✅ تمت إضافة الفرع بنجاح');
                     closeModal('addBranchModal');
-                    document.getElementById('newBranchName').value = '';
-                    document.getElementById('newBranchLocation').value = '';
                     loadBranches();
                 } else {
-                    alert('خطأ: ' + (data.error || 'تعذر الإضافة'));
+                    alert('خطأ: ' + (data.error || 'تعذر الحفظ'));
                 }
             } catch (_) {
                 alert('تعذر حفظ الفرع');
             }
+        }
+
+        async function loadStoreSettings() {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/settings`, { headers: getAdminAuthHeaders() });
+                const s = await res.json();
+                if (document.getElementById('setStoreName')) document.getElementById('setStoreName').value = s.storeName || '';
+                if (document.getElementById('setMinOrder')) document.getElementById('setMinOrder').value = s.minOrderAmount || 0;
+                if (document.getElementById('setFreeDelivery')) document.getElementById('setFreeDelivery').value = s.freeDeliveryThreshold || 0;
+                if (document.getElementById('setContactPhone')) document.getElementById('setContactPhone').value = s.contactPhone || '';
+                if (document.getElementById('setHeadquarters')) document.getElementById('setHeadquarters').value = s.headquarters || '';
+            } catch (_) {}
+        }
+
+        async function saveStoreSettings() {
+            const payload = {
+                storeName: document.getElementById('setStoreName').value.trim(),
+                minOrderAmount: document.getElementById('setMinOrder').value,
+                freeDeliveryThreshold: document.getElementById('setFreeDelivery').value,
+                contactPhone: document.getElementById('setContactPhone').value.trim(),
+                headquarters: document.getElementById('setHeadquarters').value.trim()
+            };
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/settings`, {
+                    method: 'POST', headers: getAdminAuthHeaders(), body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.success) alert('✅ ' + data.message);
+                else alert(data.error || 'تعذر الحفظ');
+            } catch (_) { alert('تعذر الاتصال بالسيرفر'); }
+        }
+
+        async function triggerTelegramBackup() {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/backup-telegram`, {
+                    method: 'POST', headers: getAdminAuthHeaders()
+                });
+                const data = await res.json();
+                if (data.success) alert('✅ ' + data.message);
+                else alert('⚠️ ' + (data.error || 'تعذر الإرسال'));
+            } catch (_) { alert('تعذر الاتصال بالسيرفر'); }
         }
 
         async function deleteBranch(id) {

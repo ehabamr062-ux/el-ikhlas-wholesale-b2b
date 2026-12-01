@@ -347,11 +347,23 @@ function initDatabase() {
                 "CREATE INDEX IF NOT EXISTS idx_purchases_invoice ON purchases(invoice_number);",
                 "CREATE INDEX IF NOT EXISTS idx_purchases_product_id ON purchases(product_id);",
                 "CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);",
-                "CREATE INDEX IF NOT EXISTS idx_transfers_num ON warehouse_transfers(transfer_number);"
+                "CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);",
+                "CREATE INDEX IF NOT EXISTS idx_transfers_num ON warehouse_transfers(transfer_number);",
+                "CREATE INDEX IF NOT EXISTS idx_products_name ON products(name);",
+                "CREATE INDEX IF NOT EXISTS idx_stores_name ON stores(store_name);",
+                "CREATE INDEX IF NOT EXISTS idx_branches_name ON branches(name);",
+                "CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);",
+                "CREATE INDEX IF NOT EXISTS idx_categories_name ON categories(name);"
             ];
             indexes.forEach(idxCmd => {
                 db.run(idxCmd, (err) => {});
             });
+            db.run(`CREATE TABLE IF NOT EXISTS expense_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL)`, () => {
+                ['وقود وبنزين تروسيكل', 'صيانة وقطع غيار', 'عمالة وتحميل وتفريغ', 'فواتير وكهرباء ومياه', 'بوفيه ومستلزمات مكتبية', 'مصاريف تشغيلية أخرى'].forEach(c => {
+                    db.run("INSERT OR IGNORE INTO expense_categories (name) VALUES (?)", [c]);
+                });
+            });
+            db.run("ANALYZE;", () => {});
 
             // تأمين البيانات التشغيلية الحقيقية للفروع والموظفين والعلامات التجارية الأساسية إن كانت الجداول فارغة
             db.get("SELECT COUNT(*) as count FROM branches", (err, row) => {
@@ -1582,6 +1594,56 @@ app.post('/api/admin/expenses', requireAdminAuth, (req, res) => {
     });
 });
 
+app.put('/api/admin/expenses/:id', requireAdminAuth, (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const { title, category, amount, notes } = req.body;
+    const amt = parseFloat(amount);
+    if (isNaN(id) || !title || isNaN(amt) || amt <= 0) {
+        return res.status(400).json({ error: 'بيانات المصروف غير صالحة' });
+    }
+    db.run(
+        "UPDATE expenses SET title = ?, category = ?, amount = ?, notes = ? WHERE id = ?",
+        [sanitizeText(title, 100), sanitizeText(category, 60) || 'تشغيلي', amt, sanitizeText(notes, 200), id],
+        function(err) {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json({ success: true, message: 'تم تعديل المصروف بنجاح' });
+        }
+    );
+});
+
+app.get('/api/admin/expense-categories', requireAdminAuth, (req, res) => {
+    db.all("SELECT * FROM expense_categories ORDER BY id ASC", (err, rows) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json(rows || []);
+    });
+});
+
+app.post('/api/admin/expense-categories', requireAdminAuth, (req, res) => {
+    const name = sanitizeText(req.body.name, 80);
+    if (!name) return res.status(400).json({ error: 'اسم الفئة مطلوب' });
+    db.run("INSERT INTO expense_categories (name) VALUES (?)", [name], function(err) {
+        if (err) return res.status(400).json({ error: 'الفئة موجودة بالفعل أو غير صالحة' });
+        res.json({ success: true, id: this.lastID, name });
+    });
+});
+
+app.put('/api/admin/expense-categories/:id', requireAdminAuth, (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const name = sanitizeText(req.body.name, 80);
+    if (isNaN(id) || !name) return res.status(400).json({ error: 'بيانات الفئة غير صالحة' });
+    db.run("UPDATE expense_categories SET name = ? WHERE id = ?", [name, id], function(err) {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json({ success: true });
+    });
+});
+
+app.delete('/api/admin/expense-categories/:id', requireAdminAuth, (req, res) => {
+    db.run("DELETE FROM expense_categories WHERE id = ?", [parseInt(req.params.id, 10)], (err) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json({ success: true });
+    });
+});
+
 app.delete('/api/admin/expenses/:id', requireAdminAuth, (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
@@ -1727,6 +1789,20 @@ app.post('/api/admin/branches', requireAdminAuth, (req, res) => {
         function(err) {
             if (err) return res.status(500).json({ error: err.message });
             res.json({ success: true, id: this.lastID, message: "تمت إضافة الفرع بنجاح" });
+        }
+    );
+});
+
+app.put('/api/admin/branches/:id', requireAdminAuth, (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const { name, location, manager_name, phone, capacity_cartons } = req.body;
+    if (isNaN(id) || !name || !location) return res.status(400).json({ error: 'اسم الفرع والموقع مطلوبان' });
+    db.run(
+        "UPDATE branches SET name = ?, location = ?, manager_name = ?, phone = ?, capacity_cartons = ? WHERE id = ?",
+        [sanitizeText(name, 80), sanitizeText(location, 100), sanitizeText(manager_name, 60), sanitizeText(phone, 20), parseInt(capacity_cartons, 10) || 1000, id],
+        function(err) {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json({ success: true, message: 'تم تحديث بيانات الفرع بنجاح' });
         }
     );
 });
