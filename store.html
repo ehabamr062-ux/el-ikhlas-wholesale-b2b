@@ -185,7 +185,6 @@
         <div class="topbar-row">
             <div class="brand-title">
                 <i class="fa-solid fa-boxes-stacked"></i> <span id="brandNameText">متجر الجملة</span>
-                <span class="brand-badge">B2B</span>
             </div>
             <button id="installBtn" class="install-btn"><i class="fa-solid fa-download"></i> تثبيت التطبيق</button>
         </div>
@@ -197,13 +196,6 @@
 
     <!-- 1. الرئيسية -->
     <section id="viewHome" class="view-section active">
-        <div class="hero-banner">
-            <div>
-                <div id="heroTitle" class="hero-title">🚚 توريد الجملة لباب محلك</div>
-                <div id="heroSub" class="hero-sub">جاري تحميل إعدادات التوريد من لوحة التحكم...</div>
-            </div>
-            <div id="heroPill" class="hero-pill">B2B</div>
-        </div>
         <div id="catsBar" class="cats-bar"></div>
         <main id="productsGrid" class="grid"><div class="empty">جاري تحميل الأصناف...</div></main>
     </section>
@@ -367,15 +359,7 @@
                 storeSettings = cfg || {};
                 const sName = cfg.storeName || cfg.appName || 'متجر الجملة';
                 document.getElementById('brandNameText').textContent = sName;
-                document.title = sName + ' | طلبات الجملة B2B';
-                const minAmt = Number(cfg.minOrderAmount || 0);
-                const freeAmt = Number(cfg.freeDeliveryThreshold || 0);
-                const parts = [];
-                if (cfg.headquarters) parts.push(cfg.headquarters);
-                if (minAmt > 0) parts.push(`الحد الأدنى للطلب: ${minAmt.toLocaleString('ar-EG')} ج.م`);
-                if (freeAmt > 0) parts.push(`توصيل مجاني فوق ${freeAmt.toLocaleString('ar-EG')} ج.م`);
-                document.getElementById('heroSub').textContent = parts.length ? parts.join(' • ') : 'أسعار جملة محدثة مباشرة من المخزن';
-                if (cfg.contactPhone) document.getElementById('heroPill').textContent = cfg.contactPhone;
+                document.title = sName;
 
                 allCategories = await catsRes.json();
                 allProducts = await prodsRes.json();
