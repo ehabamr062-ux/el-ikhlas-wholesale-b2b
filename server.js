@@ -60,11 +60,51 @@ if (fs.existsSync(flutterWebDir)) {
     console.log("Flutter Mobile App is live at: http://localhost:5000/app");
 }
 
-// Database Setup
-const dbDir = path.join(__dirname, 'database');
+// Database Setup (يدعم المسار السحابي الدائم DATABASE_PATH على Render / VPS)
+const dbPath = process.env.DATABASE_PATH
+    ? path.resolve(process.env.DATABASE_PATH)
+    : path.join(__dirname, 'database', 'database.sqlite');
+const dbDir = path.dirname(dbPath);
+const seedDir = path.join(__dirname, 'database');
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
-const dbPath = path.join(dbDir, 'database.sqlite');
 const db = new sqlite3.Database(dbPath);
+
+// 🛡️ إشعار فوري ونسخ احتياطي سحابي عبر تليجرام (TG_BOT_TOKEN + TG_CHAT_ID)
+async function notifyTelegramText(htmlText) {
+    const token = process.env.TG_BOT_TOKEN || '';
+    const chatId = process.env.TG_CHAT_ID || '';
+    if (!token || !chatId || typeof fetch !== 'function') return;
+    try {
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, text: htmlText, parse_mode: 'HTML' })
+        });
+    } catch (e) { console.warn('[Telegram Notify]', e.message); }
+}
+
+async function backupDatabaseToTelegram(reason = 'نسخة احتياطية دورية') {
+    const token = process.env.TG_BOT_TOKEN || '';
+    const chatId = process.env.TG_CHAT_ID || '';
+    if (!token || !chatId || typeof fetch !== 'function' || !fs.existsSync(dbPath)) return false;
+    try {
+        await new Promise((resolve) => db.run("PRAGMA wal_checkpoint(TRUNCATE);", () => resolve()));
+        const buf = fs.readFileSync(dbPath);
+        const form = new FormData();
+        const dateTag = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        form.append('chat_id', chatId);
+        form.append('caption', `📦 ${reason}\n🕒 ${new Date().toLocaleString('ar-EG')}`);
+        form.append('document', new Blob([buf], { type: 'application/x-sqlite3' }), `ikhlas_backup_${dateTag}.sqlite`);
+        const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: form });
+        return res.ok;
+    } catch (e) {
+        console.warn('[Telegram Backup]', e.message);
+        return false;
+    }
+}
+if (process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID) {
+    setInterval(() => { backupDatabaseToTelegram('نسخة احتياطية تلقائية كل 6 ساعات'); }, 6 * 60 * 60 * 1000);
+}
 
 // ضبط فائق الأداء لقاعدة بيانات SQLite للبيانات الضخمة والتزاحم العالي
 db.serialize(() => {
@@ -79,7 +119,7 @@ db.serialize(() => {
 
 // Initialize DB schema and seed data if empty
 function initDatabase() {
-    const schemaSql = fs.readFileSync(path.join(dbDir, 'schema.sql'), 'utf-8');
+    const schemaSql = fs.readFileSync(path.join(seedDir, 'schema.sql'), 'utf-8');
     db.exec(schemaSql, (err) => {
         if (err) {
             console.error("Error executing schema:", err);
@@ -373,7 +413,7 @@ function initDatabase() {
 }
 
 function seedInitialData() {
-    const seedPath = path.join(dbDir, 'seed_data.json');
+    const seedPath = path.join(seedDir, 'seed_data.json');
     if (!fs.existsSync(seedPath)) return;
     
     const seed = JSON.parse(fs.readFileSync(seedPath, 'utf-8'));
@@ -837,6 +877,19 @@ app.post('/api/orders', (req, res) => {
                                 paymentMethod: safeMethod,
                                 message: `تم تسجيل الطلبية بنجاح بالمخزن بطريقة سداد (${safeMethod})!`
                             });
+
+                            const itemsText = validatedItems.map(it => `• ${it.name} × ${it.qty} كرتونة (${it.subtotal} ج.م)`).join('\n');
+                            notifyTelegramText(
+                                `<b>🛒 طلبية جملة جديدة وصلت المخزن!</b>\n` +
+                                `━━━━━━━━━━━━━━\n` +
+                                `• <b>رقم الطلب:</b> <code>${orderNum}</code>\n` +
+                                `• <b>المحل:</b> ${safeStoreName}\n` +
+                                `• <b>الموبايل:</b> <code>${safePhone || 'غير مسجل'}</code>\n` +
+                                `• <b>العنوان:</b> ${safeAddress}\n` +
+                                `• <b>إجمالي الكراتين:</b> ${totalCartons} كرتونة\n` +
+                                `• <b>الإجمالي:</b> <b>${totalAmount.toLocaleString('ar-EG')} ج.م</b> (${safeMethod})\n` +
+                                `━━━━━━━━━━━━━━\n${itemsText}`
+                            );
                         });
                     });
                 });
@@ -1147,6 +1200,15 @@ app.get('/api/admin/backup', requireAdminAuth, (req, res) => {
             if (!res.headersSent) res.status(500).json({ error: 'تعذر تحميل النسخة الاحتياطية لقاعدة البيانات' });
         }
     });
+});
+
+app.post('/api/admin/backup-telegram', requireAdminAuth, async (req, res) => {
+    if (!process.env.TG_BOT_TOKEN || !process.env.TG_CHAT_ID) {
+        return res.status(400).json({ error: 'يرجى ضبط متغيرات البيئة TG_BOT_TOKEN و TG_CHAT_ID على السيرفر أولاً' });
+    }
+    const ok = await backupDatabaseToTelegram('نسخة احتياطية يدوية من لوحة التحكم');
+    if (ok) return res.json({ success: true, message: 'تم إرسال النسخة الاحتياطية لقاعدة البيانات إلى تليجرام بنجاح!' });
+    return res.status(500).json({ error: 'تعذر إرسال النسخة الاحتياطية إلى تليجرام' });
 });
 
 // 14.3 إضافة كوبون جديد من لوحة الإدارة (محمي)
