@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS products (
     stock_cartons INTEGER DEFAULT 0,         -- رصيد المخزن الفعلي بالكرتونة
     min_order_cartons INTEGER DEFAULT 1,     -- أقل كمية طلب للصنف
     image_url TEXT,
+    units_json TEXT DEFAULT '[]',
     is_available INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );

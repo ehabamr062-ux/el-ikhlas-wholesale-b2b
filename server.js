@@ -29,8 +29,8 @@ app.use(cors({
 }));
 
 // حماية الذاكرة ومنع هجمات الإغراق بحزم ضخمة (Memory DoS Protection)
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 // كاشينج ذكي للملفات الثابتة لفتح وفوري في المتصفح
 app.use(express.static(path.join(__dirname), {
@@ -144,6 +144,7 @@ function initDatabase() {
             "ALTER TABLE orders ADD COLUMN delivered_at DATETIME",
             // Order items unit cost
             "ALTER TABLE order_items ADD COLUMN unit_cost REAL DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN units_json TEXT DEFAULT '[]'",
             // Tricycle GPS
             "ALTER TABLE tricycle_runs ADD COLUMN current_lat REAL DEFAULT 30.2241",
             "ALTER TABLE tricycle_runs ADD COLUMN current_lng REAL DEFAULT 31.3642",
@@ -641,19 +642,21 @@ app.get('/api/products', (req, res) => {
 
 // 5. Add New Product (محمي بصلاحيات الإدارة)
 app.post('/api/products', requireAdminAuth, (req, res) => {
-    const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, retail_suggested_price, stock_cartons, min_order_cartons } = req.body;
+    const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
     
-    if (!name || !wholesale_price) {
+    if (!name || wholesale_price === undefined || isNaN(parseFloat(wholesale_price))) {
         return res.status(400).json({ error: "اسم الصنف وسعر الجملة مطلوبان" });
     }
 
     const cleanName = sanitizeText(name, 100);
     const cleanBrand = sanitizeText(brand, 50);
     const cleanUnit = sanitizeText(unit_description, 50) || 'كرتونة';
+    const cleanImg = typeof image_url === 'string' ? image_url.trim() : '';
+    const cleanUnitsJson = typeof units_json === 'string' ? units_json : JSON.stringify(Array.isArray(units_json) ? units_json : []);
 
     const sql = `INSERT INTO products 
-        (category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, retail_suggested_price, stock_cartons, min_order_cartons)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+        (category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     
     db.run(sql, [
         parseInt(category_id, 10) || 1,
@@ -662,36 +665,67 @@ app.post('/api/products', requireAdminAuth, (req, res) => {
         cleanUnit,
         parseInt(pieces_per_carton, 10) || 1,
         parseFloat(wholesale_price),
+        parseFloat(cost_price) || 0,
         parseFloat(retail_suggested_price) || 0,
         parseInt(stock_cartons, 10) || 0,
-        parseInt(min_order_cartons, 10) || 1
+        parseInt(min_order_cartons, 10) || 1,
+        cleanImg,
+        cleanUnitsJson
     ], function(err) {
         if (err) return res.status(500).json({ error: err.message });
         res.json({ success: true, id: this.lastID, message: "تمت إضافة الصنف بنجاح" });
     });
 });
 
-// 6. Update Product Price / Stock (محمي بصلاحيات الإدارة)
+// 6. Update Product Full Details (محمي بصلاحيات الإدارة)
 app.put('/api/products/:id', requireAdminAuth, (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
-    const { wholesale_price, retail_suggested_price, stock_cartons } = req.body;
+    const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
     
     const sql = `UPDATE products SET 
+        category_id = COALESCE(?, category_id),
+        name = COALESCE(?, name),
+        brand = COALESCE(?, brand),
+        unit_description = COALESCE(?, unit_description),
+        pieces_per_carton = COALESCE(?, pieces_per_carton),
         wholesale_price = COALESCE(?, wholesale_price),
+        cost_price = COALESCE(?, cost_price),
         retail_suggested_price = COALESCE(?, retail_suggested_price),
-        stock_cartons = COALESCE(?, stock_cartons)
+        stock_cartons = COALESCE(?, stock_cartons),
+        min_order_cartons = COALESCE(?, min_order_cartons),
+        image_url = COALESCE(?, image_url),
+        units_json = COALESCE(?, units_json)
         WHERE id = ?`;
     
     db.run(sql, [
+        category_id !== undefined ? parseInt(category_id, 10) : null,
+        name !== undefined ? sanitizeText(name, 100) : null,
+        brand !== undefined ? sanitizeText(brand, 50) : null,
+        unit_description !== undefined ? sanitizeText(unit_description, 50) : null,
+        pieces_per_carton !== undefined ? parseInt(pieces_per_carton, 10) : null,
         wholesale_price !== undefined ? parseFloat(wholesale_price) : null,
+        cost_price !== undefined ? parseFloat(cost_price) : null,
         retail_suggested_price !== undefined ? parseFloat(retail_suggested_price) : null,
         stock_cartons !== undefined ? parseInt(stock_cartons, 10) : null,
+        min_order_cartons !== undefined ? parseInt(min_order_cartons, 10) : null,
+        image_url !== undefined ? String(image_url).trim() : null,
+        units_json !== undefined ? (typeof units_json === 'string' ? units_json : JSON.stringify(Array.isArray(units_json) ? units_json : [])) : null,
         id
     ], function(err) {
         if (err) return res.status(500).json({ error: err.message });
-        res.json({ success: true, changes: this.changes, message: "تم تحديث السعر والمخزون بنجاح" });
+        res.json({ success: true, changes: this.changes, message: "تم تحديث بيانات الصنف بنجاح" });
+    });
+});
+
+// 6.1 Delete Product (محمي بصلاحيات الإدارة)
+app.delete('/api/products/:id', requireAdminAuth, (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
+    db.run("DELETE FROM products WHERE id = ?", [id], function(err) {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json({ success: true, changes: this.changes, message: "تم حذف الصنف بنجاح" });
     });
 });
 
@@ -1350,6 +1384,16 @@ app.post('/api/admin/categories', requireAdminAuth, (req, res) => {
     db.run("INSERT INTO categories (name, icon) VALUES (?, ?)", [cleanName, sanitizeText(icon, 50) || 'folder'], function(err) {
         if (err) return res.status(500).json({ error: err.message });
         res.json({ success: true, id: this.lastID, message: "تمت إضافة القسم الرئيسي بنجاح" });
+    });
+});
+
+app.put('/api/admin/categories/:id', requireAdminAuth, (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const { name, icon } = req.body;
+    if (isNaN(id) || !name) return res.status(400).json({ error: 'اسم القسم مطلوب' });
+    db.run("UPDATE categories SET name = ?, icon = COALESCE(?, icon) WHERE id = ?", [sanitizeText(name, 80), icon ? sanitizeText(icon, 40) : null, id], function(err) {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json({ success: true, message: 'تم تحديث القسم بنجاح' });
     });
 });
 

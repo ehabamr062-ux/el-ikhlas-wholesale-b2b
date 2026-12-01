@@ -420,6 +420,15 @@
                 const price = Number(p.wholesale_price || 0);
                 const pieces = Number(p.pieces_per_carton || 0);
                 const unitPrice = pieces > 0 ? (price / pieces).toFixed(2) : null;
+                let subUnitsHtml = '';
+                try {
+                    const su = typeof p.units_json === 'string' ? JSON.parse(p.units_json || '[]') : (p.units_json || []);
+                    if (Array.isArray(su) && su.length) {
+                        subUnitsHtml = `<div style="font-size:0.7rem; color:#0f766e; margin-top:4px; font-weight:700;">` +
+                            su.map(u => `${u.name}: ${Number(u.price || 0).toLocaleString('ar-EG')} ج.م`).join(' • ') +
+                            `</div>`;
+                    }
+                } catch (_) {}
                 const ctrl = qty > 0
                     ? `<div class="qty-ctrl">
                         <button class="qty-btn" onclick="changeQty(${p.id}, -1)">-</button>
@@ -447,6 +456,7 @@
                                 <span>${unitPrice ? `القطعة: ${unitPrice} ج.م` : ''}</span>
                                 <span class="profit-chip">${p.retail_suggested_price ? `بيع: ${p.retail_suggested_price}` : ''}</span>
                             </div>
+                            ${subUnitsHtml}
                         </div>
                         ${ctrl}
                     </div>

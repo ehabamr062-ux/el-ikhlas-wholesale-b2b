@@ -2155,12 +2155,13 @@
          ======================================================== -->
     <!-- Modal: إضافة صنف جديد للمخزن -->
     <div class="modal-overlay" id="addProductModal">
-        <div class="modal-box">
+        <div class="modal-box" style="max-width:620px; max-height:92vh; overflow-y:auto;">
             <div class="modal-header">
-                <div style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-plus"></i> إضافة صنف جملة جديد</div>
+                <div id="prodModalTitle" style="font-weight: 800; font-size: 1.1rem;"><i class="fa-solid fa-plus"></i> إضافة صنف جملة جديد</div>
                 <button onclick="closeModal('addProductModal')" style="background:none; border:none; color:white; font-size:1.3rem; cursor:pointer;">&times;</button>
             </div>
             <div class="modal-body">
+                <input type="hidden" id="editProdId" value="">
                 <div class="form-group">
                     <label class="form-label">اسم المنتج وسعته:</label>
                     <input type="text" id="newProdName" class="form-input" placeholder="مثال: مكرونة حواء 400 جم (كرتونة 20 كيس)">
@@ -2168,38 +2169,58 @@
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div class="form-group">
                         <label class="form-label">القسم:</label>
-                        <select id="newProdCategory" class="form-input">
-                            <option value="زيوت وسمن">زيوت وسمن</option>
-                            <option value="سكر ودقيق">سكر ودقيق</option>
-                            <option value="مشروبات وعصائر">مشروبات وعصائر</option>
-                            <option value="مكرونة ومعلبات">مكرونة ومعلبات</option>
-                        </select>
+                        <select id="newProdCategory" class="form-input"></select>
                     </div>
                     <div class="form-group">
-                        <label class="form-label">نوع العبوة:</label>
+                        <label class="form-label">الوحدة الأساسية (الكبرى):</label>
                         <input type="text" id="newProdUnit" class="form-input" value="كرتونة">
                     </div>
                 </div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
                     <div class="form-group">
-                        <label class="form-label">سعر الجملة للتاجر (ج.م):</label>
-                        <input type="number" id="newProdWholesale" class="form-input" placeholder="مثال: 320">
+                        <label class="form-label">سعر الجملة (ج.م):</label>
+                        <input type="number" id="newProdWholesale" class="form-input" placeholder="320" oninput="validateProductUnitsPricing()">
                     </div>
                     <div class="form-group">
-                        <label class="form-label">التكلفة من المصنع (ج.م):</label>
-                        <input type="number" id="newProdCost" class="form-input" placeholder="مثال: 305">
+                        <label class="form-label">التكلفة (ج.م):</label>
+                        <input type="number" id="newProdCost" class="form-input" placeholder="305" oninput="validateProductUnitsPricing()">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">البيع المقترح للقطعة:</label>
+                        <input type="number" id="newProdRetail" class="form-input" placeholder="0">
                     </div>
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div class="form-group">
-                        <label class="form-label">عدد القطع بالكرتونة:</label>
-                        <input type="number" id="newProdPackSize" class="form-input" value="12">
+                        <label class="form-label">عدد القطع بالوحدة الكبرى:</label>
+                        <input type="number" id="newProdPackSize" class="form-input" value="12" oninput="validateProductUnitsPricing()">
                     </div>
                     <div class="form-group">
                         <label class="form-label">الرصيد المتاح بالمخزن:</label>
                         <input type="number" id="newProdStock" class="form-input" value="50">
                     </div>
                 </div>
+
+                <!-- رفع صورة الصنف -->
+                <div class="form-group" style="background:#f8fafc; padding:10px; border-radius:10px; border:1px dashed #cbd5e1;">
+                    <label class="form-label"><i class="fa-solid fa-image"></i> صورة المنتج (رفع من الجهاز أو رابط):</label>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <input type="file" id="newProdImageFile" accept="image/*" onchange="handleProductImageUpload(event)" style="font-size:0.82rem; flex:1;">
+                        <img id="newProdImagePreview" src="" style="display:none; width:48px; height:48px; object-fit:cover; border-radius:8px; border:1px solid #cbd5e1;">
+                    </div>
+                    <input type="text" id="newProdImageUrl" class="form-input" placeholder="أو الصق رابط الصورة هنا..." style="margin-top:6px;">
+                </div>
+
+                <!-- الوحدات الفرعية ومعامل التحويل (حتى 4 وحدات) -->
+                <div class="form-group" style="background:#f0fdf4; padding:10px; border-radius:10px; border:1px solid #bbf7d0;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <label class="form-label" style="margin:0; color:#166534;"><i class="fa-solid fa-cubes"></i> الوحدات الفرعية (باكتة / شريط / قطعة):</label>
+                        <button type="button" onclick="addSubUnitRow()" style="padding:4px 10px; border:none; border-radius:6px; background:#10b981; color:#fff; font-weight:700; font-size:0.78rem; cursor:pointer;">+ إضافة وحدة</button>
+                    </div>
+                    <div id="subUnitsContainer" style="display:flex; flex-direction:column; gap:6px;"></div>
+                    <div id="unitsPricingWarning" style="display:none; margin-top:8px; padding:8px; border-radius:8px; background:#fef2f2; color:#b91c1c; font-size:0.8rem; font-weight:700; border:1px solid #fecaca;"></div>
+                </div>
+
                 <button class="btn-action" onclick="saveNewProduct()" style="width:100%; justify-content:center; margin-top:10px; padding:12px;">
                     <i class="fa-solid fa-check"></i> حفظ الصنف في المخزن
                 </button>
@@ -3589,10 +3610,14 @@
                 if (p.category_name && p.category_name.includes('سكر')) iconClass = 'fa-cube';
                 else if (p.category_name && p.category_name.includes('مشروبات')) iconClass = 'fa-wine-bottle';
 
+                const imgHtml = p.image_url
+                    ? `<img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" style="width:100%; height:100%; object-fit:contain;">`
+                    : `<i class="fa-solid ${iconClass}"></i>`;
+
                 return `
                     <div class="product-item-card">
                         <div class="product-img-box">
-                            <i class="fa-solid ${iconClass}"></i>
+                            ${imgHtml}
                         </div>
                         <span class="product-cat-tag">${escapeHtml(p.category_name || 'عام')}</span>
                         <div class="product-name">${escapeHtml(p.name)}</div>
@@ -3610,6 +3635,14 @@
                                     ${p.stock_cartons} كرتونة
                                 </span>
                             </div>
+                        </div>
+                        <div style="display:flex; gap:6px; margin-top:10px;">
+                            <button onclick="openEditProductModal(${p.id})" style="flex:1; padding:6px 10px; background:#eff6ff; color:#1d4ed8; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.82rem;">
+                                <i class="fa-solid fa-pen"></i> تعديل
+                            </button>
+                            <button onclick="deleteProduct(${p.id})" style="padding:6px 10px; background:#fee2e2; color:#b91c1c; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.82rem;">
+                                <i class="fa-solid fa-trash"></i>
+                            </button>
                         </div>
                     </div>
                 `;
@@ -4598,18 +4631,172 @@ ${itemsText}
             }
         }
 
-        function openAddProductModal() {
+        async function populateProductCategoriesDropdown(selectedId = null) {
+            const sel = document.getElementById('newProdCategory');
+            if (!sel) return;
+            try {
+                if (!cachedCategories || !cachedCategories.length) {
+                    const res = await fetch(`${API_BASE}/api/categories`);
+                    cachedCategories = await res.json();
+                }
+            } catch (_) {}
+            sel.innerHTML = (cachedCategories && cachedCategories.length)
+                ? cachedCategories.map(c => `<option value="${c.id}" ${String(c.id)===String(selectedId)?'selected':''}>${escapeHtml(c.name)}</option>`).join('')
+                : '<option value="1">عام</option>';
+        }
+
+        function addSubUnitRow(u = { name: '', ratioToMain: 1, price: '' }) {
+            const box = document.getElementById('subUnitsContainer');
+            if (!box) return;
+            if (box.children.length >= 4) { alert('الحد الأقصى 4 وحدات فرعية للصنف'); return; }
+            const row = document.createElement('div');
+            row.className = 'sub-unit-row';
+            row.style.cssText = 'display:grid; grid-template-columns:1.2fr 1fr 1fr auto; gap:6px; align-items:center;';
+            row.innerHTML = `
+                <input type="text" class="form-input su-name" placeholder="اسم الوحدة (باكتة/قطعة)" value="${escapeHtml(u.name || '')}">
+                <input type="number" class="form-input su-ratio" placeholder="العدد بالكرتونة" value="${u.ratioToMain || ''}" oninput="validateProductUnitsPricing()">
+                <input type="number" class="form-input su-price" placeholder="سعرها (ج.م)" value="${u.price || ''}" oninput="validateProductUnitsPricing()">
+                <button type="button" onclick="this.parentElement.remove(); validateProductUnitsPricing();" style="padding:6px 9px; background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; cursor:pointer;">&times;</button>
+            `;
+            box.appendChild(row);
+        }
+
+        function validateProductUnitsPricing() {
+            const warnEl = document.getElementById('unitsPricingWarning');
+            if (!warnEl) return;
+            const mainPrice = parseFloat(document.getElementById('newProdWholesale').value) || 0;
+            const mainCost = parseFloat(document.getElementById('newProdCost').value) || 0;
+            const warnings = [];
+            if (mainPrice > 0 && mainCost > 0 && mainPrice < mainCost) {
+                warnings.push(`⚠️ تنبيه: سعر الجملة (${mainPrice}) أقل من سعر التكلفة (${mainCost})!`);
+            }
+            document.querySelectorAll('#subUnitsContainer .sub-unit-row').forEach(r => {
+                const uName = r.querySelector('.su-name').value.trim() || 'وحدة فرعية';
+                const ratio = parseFloat(r.querySelector('.su-ratio').value) || 0;
+                const uPrice = parseFloat(r.querySelector('.su-price').value) || 0;
+                if (ratio > 0 && uPrice > 0 && mainPrice > 0) {
+                    const expectedMin = (mainPrice / ratio);
+                    if (uPrice < expectedMin * 0.95) {
+                        warnings.push(`⚠️ تنبيه (${uName}): السعر (${uPrice} ج.م) أقل من حصة الوحدة من الكرتونة (${expectedMin.toFixed(2)} ج.م × ${ratio})!`);
+                    }
+                    if (uPrice * ratio < mainCost && mainCost > 0) {
+                        warnings.push(`⚠️ تنبيه (${uName}): إجمالي بيع ${ratio} منها (${(uPrice*ratio).toFixed(2)}) أقل من التكلفة (${mainCost})!`);
+                    }
+                }
+            });
+            if (warnings.length) {
+                warnEl.style.display = 'block';
+                warnEl.innerHTML = warnings.join('<br>');
+            } else {
+                warnEl.style.display = 'none';
+                warnEl.innerHTML = '';
+            }
+        }
+
+        function handleProductImageUpload(ev) {
+            const file = ev.target.files && ev.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const maxDim = 480;
+                    let w = img.width, h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
+                        else { w = Math.round(w * maxDim / h); h = maxDim; }
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w; canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    const dataUrl = canvas.toDataURL('image/webp', 0.8);
+                    document.getElementById('newProdImageUrl').value = dataUrl;
+                    const prev = document.getElementById('newProdImagePreview');
+                    prev.src = dataUrl;
+                    prev.style.display = 'block';
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        async function openAddProductModal() {
+            document.getElementById('editProdId').value = '';
+            document.getElementById('prodModalTitle').innerHTML = '<i class="fa-solid fa-plus"></i> إضافة صنف جملة جديد';
+            document.getElementById('newProdName').value = '';
+            document.getElementById('newProdUnit').value = 'كرتونة';
+            document.getElementById('newProdWholesale').value = '';
+            document.getElementById('newProdCost').value = '';
+            document.getElementById('newProdRetail').value = '';
+            document.getElementById('newProdPackSize').value = '12';
+            document.getElementById('newProdStock').value = '50';
+            document.getElementById('newProdImageUrl').value = '';
+            document.getElementById('newProdImagePreview').style.display = 'none';
+            document.getElementById('subUnitsContainer').innerHTML = '';
+            document.getElementById('unitsPricingWarning').style.display = 'none';
+            await populateProductCategoriesDropdown();
             openModal('addProductModal');
         }
 
+        async function openEditProductModal(id) {
+            const p = (cachedProducts || []).find(item => item.id === id);
+            if (!p) return;
+            document.getElementById('editProdId').value = p.id;
+            document.getElementById('prodModalTitle').innerHTML = '<i class="fa-solid fa-pen"></i> تعديل بيانات الصنف';
+            document.getElementById('newProdName').value = p.name || '';
+            document.getElementById('newProdUnit').value = p.unit_description || 'كرتونة';
+            document.getElementById('newProdWholesale').value = p.wholesale_price ?? '';
+            document.getElementById('newProdCost').value = p.cost_price ?? '';
+            document.getElementById('newProdRetail').value = p.retail_suggested_price ?? '';
+            document.getElementById('newProdPackSize').value = p.pieces_per_carton || 12;
+            document.getElementById('newProdStock').value = p.stock_cartons ?? 0;
+            document.getElementById('newProdImageUrl').value = p.image_url || '';
+            const prev = document.getElementById('newProdImagePreview');
+            if (p.image_url) { prev.src = p.image_url; prev.style.display = 'block'; }
+            else { prev.style.display = 'none'; }
+            const box = document.getElementById('subUnitsContainer');
+            box.innerHTML = '';
+            try {
+                const parsedUnits = typeof p.units_json === 'string' ? JSON.parse(p.units_json || '[]') : (p.units_json || []);
+                if (Array.isArray(parsedUnits)) parsedUnits.forEach(u => addSubUnitRow(u));
+            } catch (_) {}
+            await populateProductCategoriesDropdown(p.category_id);
+            validateProductUnitsPricing();
+            openModal('addProductModal');
+        }
+
+        async function deleteProduct(id) {
+            showModernConfirm('تأكيد حذف الصنف', 'هل أنت متأكد من حذف هذا الصنف نهائياً من المخزن؟', async () => {
+                try {
+                    const res = await fetch(`${API_BASE}/api/products/${id}`, {
+                        method: 'DELETE',
+                        headers: getAdminAuthHeaders()
+                    });
+                    const data = await res.json();
+                    if (data.success) loadData();
+                    else alert(data.error || 'تعذر حذف الصنف');
+                } catch (_) { alert('تعذر الاتصال بالسيرفر'); }
+            });
+        }
+
         async function saveNewProduct() {
+            const editId = document.getElementById('editProdId').value.trim();
             const name = document.getElementById('newProdName').value.trim();
-            const category_name = document.getElementById('newProdCategory').value;
-            const unit = document.getElementById('newProdUnit').value.trim();
+            const category_id = parseInt(document.getElementById('newProdCategory').value, 10) || 1;
+            const unit_description = document.getElementById('newProdUnit').value.trim() || 'كرتونة';
             const wholesale_price = parseFloat(document.getElementById('newProdWholesale').value);
-            const cost_price = parseFloat(document.getElementById('newProdCost').value) || (wholesale_price * 0.95);
-            const pack_size = parseInt(document.getElementById('newProdPackSize').value) || 12;
-            const stock_cartons = parseInt(document.getElementById('newProdStock').value) || 50;
+            const cost_price = parseFloat(document.getElementById('newProdCost').value) || 0;
+            const retail_suggested_price = parseFloat(document.getElementById('newProdRetail').value) || 0;
+            const pieces_per_carton = parseInt(document.getElementById('newProdPackSize').value, 10) || 1;
+            const stock_cartons = parseInt(document.getElementById('newProdStock').value, 10) || 0;
+            const image_url = document.getElementById('newProdImageUrl').value.trim();
+            const units = [];
+            document.querySelectorAll('#subUnitsContainer .sub-unit-row').forEach(r => {
+                const uName = r.querySelector('.su-name').value.trim();
+                const ratioToMain = parseFloat(r.querySelector('.su-ratio').value) || 1;
+                const price = parseFloat(r.querySelector('.su-price').value) || 0;
+                if (uName) units.push({ name: uName, ratioToMain, price });
+            });
 
             if (!name || isNaN(wholesale_price)) {
                 alert('يرجى إدخال اسم الصنف وسعر الجملة بشكل صحيح');
@@ -4617,20 +4804,24 @@ ${itemsText}
             }
 
             try {
-                const res = await fetch(`${API_BASE}/api/products`, {
-                    method: 'POST',
+                const url = editId ? `${API_BASE}/api/products/${editId}` : `${API_BASE}/api/products`;
+                const method = editId ? 'PUT' : 'POST';
+                const res = await fetch(url, {
+                    method,
                     headers: getAdminAuthHeaders(),
                     body: JSON.stringify({
-                        name, category_name, unit, wholesale_price, cost_price, pack_size, stock_cartons
+                        name, category_id, unit_description, wholesale_price, cost_price,
+                        retail_suggested_price, pieces_per_carton, stock_cartons, image_url,
+                        units_json: units
                     })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    alert('🎉 تم إضافة الصنف الجديد بنجاح إلى كتالوج المخزن!');
+                    alert(editId ? '✅ تم تحديث بيانات الصنف بنجاح!' : '🎉 تم إضافة الصنف الجديد بنجاح إلى كتالوج المخزن!');
                     closeModal('addProductModal');
                     loadData();
                 } else {
-                    alert('خطأ: ' + (data.error || 'تعذر الإضافة'));
+                    alert('خطأ: ' + (data.error || 'تعذر الحفظ'));
                 }
             } catch (_) {
                 alert('تعذر حفظ الصنف');
@@ -4664,9 +4855,14 @@ ${itemsText}
                                 <i class="fa-solid fa-${escapeHtml(c.icon || 'box')}"></i>
                             </div>
                             <div class="product-name" style="font-size:1.1rem; margin-bottom:12px;">${escapeHtml(c.name)}</div>
-                            <button onclick="deleteCategory(${c.id})" style="padding:6px 12px; background:#fee2e2; color:#b91c1c; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem;">
-                                <i class="fa-solid fa-trash"></i> حذف القسم
-                            </button>
+                            <div style="display:flex; gap:6px; justify-content:center;">
+                                <button onclick="editCategory(${c.id}, '${escapeHtml(c.name)}')" style="padding:6px 12px; background:#eff6ff; color:#1d4ed8; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem;">
+                                    <i class="fa-solid fa-pen"></i> تعديل
+                                </button>
+                                <button onclick="deleteCategory(${c.id})" style="padding:6px 12px; background:#fee2e2; color:#b91c1c; border:none; border-radius:8px; cursor:pointer; font-weight:700; font-size:0.85rem;">
+                                    <i class="fa-solid fa-trash"></i> حذف
+                                </button>
+                            </div>
                         </div>
                     `).join('');
                 }
@@ -4702,6 +4898,21 @@ ${itemsText}
             } catch (_) {
                 alert('تعذر حفظ القسم');
             }
+        }
+
+        async function editCategory(id, oldName) {
+            const newName = prompt('أدخل الاسم الجديد للقسم:', oldName || '');
+            if (!newName || !newName.trim()) return;
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/categories/${id}`, {
+                    method: 'PUT',
+                    headers: getAdminAuthHeaders(),
+                    body: JSON.stringify({ name: newName.trim() })
+                });
+                const data = await res.json();
+                if (data.success) loadCategoriesList();
+                else alert(data.error || 'تعذر تعديل القسم');
+            } catch (_) { alert('تعذر الاتصال بالسيرفر'); }
         }
 
         async function deleteCategory(id) {
