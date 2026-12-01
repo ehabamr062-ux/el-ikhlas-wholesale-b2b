@@ -1,0 +1,28 @@
+{
+  "name": "el-ikhlas-wholesale-b2b",
+  "version": "1.0.0",
+  "description": "مشروع الإخلاص للجملة والتوزيع B2B - كفر حمزة / الخانكة",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "fmcg",
+    "wholesale",
+    "b2b",
+    "egypt",
+    "el-ikhlas"
+  ],
+  "author": "El-Ikhlas",
+  "license": "ISC",
+  "dependencies": {
+    "compression": "^1.8.2",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "sqlite3": "^6.0.1"
+  }
+}

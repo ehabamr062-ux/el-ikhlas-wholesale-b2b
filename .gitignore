@@ -1,0 +1,8 @@
+node_modules/
+.env
+*.log
+customer_app/build/
+customer_app/.dart_tool/
+customer_app/.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1194 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#0F172A">
+    <link rel="manifest" href="./manifest.json">
+    <script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {})); }</script>
+    <title>شاشة سائق التروسيكل - الإخلاص للجملة والتوزيع</title>
+    <!-- Google Fonts Cairo -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <!-- Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        :root {
+            --primary: #0D6EFD;
+            --primary-dark: #0A58CA;
+            --secondary: #10B981;
+            --warning: #F59E0B;
+            --danger: #EF4444;
+            --dark: #0F172A;
+            --card-bg: #FFFFFF;
+            --bg: #F1F5F9;
+            --border: #E2E8F0;
+            --text-main: #1E293B;
+            --text-sub: #64748B;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Cairo', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: var(--bg);
+            color: var(--text-main);
+            padding-bottom: 70px;
+        }
+
+        /* Top Header */
+        .driver-header {
+            background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+            color: #FFFFFF;
+            padding: 16px 18px;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.15);
+        }
+
+        .header-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .driver-info {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .driver-avatar {
+            width: 44px;
+            height: 44px;
+            background: rgba(255,255,255,0.15);
+            border: 2px solid #38BDF8;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+            color: #38BDF8;
+        }
+
+        .driver-details h2 {
+            font-size: 15px;
+            font-weight: 800;
+            line-height: 1.2;
+        }
+
+        .driver-details p {
+            font-size: 12px;
+            color: #93C5FD;
+        }
+
+        .gps-badge {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34D399;
+            border: 1px solid #10B981;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            cursor: pointer;
+        }
+
+        .gps-badge.offline {
+            background: rgba(239, 68, 68, 0.2);
+            color: #F87171;
+            border-color: #EF4444;
+        }
+
+        .gps-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #34D399;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(0.9); opacity: 0.8; }
+            50% { transform: scale(1.3); opacity: 1; }
+            100% { transform: scale(0.9); opacity: 0.8; }
+        }
+
+        /* Metrics Summary Bar */
+        .summary-bar {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 12px;
+            padding: 10px;
+            backdrop-filter: blur(8px);
+        }
+
+        .stat-item {
+            text-align: center;
+            border-left: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .stat-item:last-child {
+            border-left: none;
+        }
+
+        .stat-val {
+            font-size: 16px;
+            font-weight: 900;
+            color: #F8FAFC;
+        }
+
+        .stat-val.cash {
+            color: #34D399;
+        }
+
+        .stat-lbl {
+            font-size: 11px;
+            color: #94A3B8;
+        }
+
+        /* Filter Chips */
+        .filters-wrap {
+            padding: 14px 16px 6px;
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+
+        .filters-wrap::-webkit-scrollbar {
+            display: none;
+        }
+
+        .chip {
+            padding: 6px 14px;
+            background: #FFFFFF;
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text-sub);
+            white-space: nowrap;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .chip.active {
+            background: var(--primary);
+            color: #FFFFFF;
+            border-color: var(--primary);
+            box-shadow: 0 2px 8px rgba(13, 110, 253, 0.3);
+        }
+
+        /* Orders Container */
+        .orders-container {
+            padding: 12px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        /* Order Card */
+        .order-card {
+            background: var(--card-bg);
+            border-radius: 16px;
+            border: 1px solid var(--border);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.04);
+            overflow: hidden;
+            transition: transform 0.2s;
+        }
+
+        .order-card-header {
+            padding: 12px 14px;
+            background: #F8FAFC;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .order-num {
+            font-weight: 900;
+            font-size: 15px;
+            color: var(--dark);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .status-pill {
+            font-size: 11px;
+            font-weight: 800;
+            padding: 4px 10px;
+            border-radius: 12px;
+        }
+
+        .status-pending { background: #FEF3C7; color: #D97706; }
+        .status-shipping { background: #DBEAFE; color: #1D4ED8; }
+        .status-delivered { background: #D1FAE5; color: #047857; }
+        .status-returned { background: #FEE2E2; color: #B91C1C; }
+
+        .order-card-body {
+            padding: 14px;
+        }
+
+        .store-headline {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 10px;
+        }
+
+        .store-title {
+            font-size: 16px;
+            font-weight: 900;
+            color: var(--text-main);
+        }
+
+        .store-owner {
+            font-size: 12px;
+            color: var(--text-sub);
+        }
+
+        .address-box {
+            background: #F8FAFC;
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            color: var(--text-sub);
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .quick-contact-bar {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 14px;
+        }
+
+        .btn-contact {
+            flex: 1;
+            padding: 8px 12px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 700;
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            text-decoration: none;
+        }
+
+        .btn-call {
+            background: #E0F2FE;
+            color: #0284C7;
+        }
+
+        .btn-nav {
+            background: #ECFDF5;
+            color: #059669;
+        }
+
+        /* Items Accordion */
+        .items-section {
+            border-top: 1px dashed var(--border);
+            padding-top: 10px;
+            margin-bottom: 12px;
+        }
+
+        .items-header {
+            font-size: 12px;
+            font-weight: 800;
+            color: var(--text-sub);
+            margin-bottom: 8px;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .item-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 6px 0;
+            font-size: 13px;
+            border-bottom: 1px solid #F1F5F9;
+        }
+
+        .item-row:last-child {
+            border-bottom: none;
+        }
+
+        .item-name {
+            font-weight: 700;
+        }
+
+        .item-qty {
+            color: var(--primary);
+            font-weight: 800;
+        }
+
+        .item-price {
+            font-weight: 800;
+            color: var(--text-main);
+        }
+
+        /* Returns badge inside card */
+        .returns-alert {
+            background: #FEF2F2;
+            border: 1px solid #FECACA;
+            border-radius: 10px;
+            padding: 8px 12px;
+            margin-bottom: 12px;
+            font-size: 12px;
+            color: #B91C1C;
+        }
+
+        .returns-alert strong {
+            font-weight: 800;
+        }
+
+        /* Footer totals & action buttons */
+        .order-footer {
+            border-top: 1px solid var(--border);
+            padding-top: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .total-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .total-label {
+            font-size: 13px;
+            color: var(--text-sub);
+        }
+
+        .total-amount {
+            font-size: 18px;
+            font-weight: 900;
+            color: #10B981;
+        }
+
+        .action-buttons-group {
+            display: grid;
+            grid-template-columns: 1fr 1.6fr;
+            gap: 8px;
+        }
+
+        .btn-action {
+            padding: 12px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 800;
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: opacity 0.2s;
+        }
+
+        .btn-action:active {
+            opacity: 0.85;
+        }
+
+        .btn-return {
+            background: #FFF1F2;
+            color: #E11D48;
+            border: 1px solid #FECDD3;
+        }
+
+        .btn-deliver {
+            background: #10B981;
+            color: #FFFFFF;
+            box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3);
+        }
+
+        .btn-deliver:disabled {
+            background: #CBD5E1;
+            box-shadow: none;
+            cursor: not-allowed;
+        }
+
+        /* Return Modal */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0,0,0,0.6);
+            z-index: 999;
+            display: none;
+            align-items: flex-end;
+            backdrop-filter: blur(4px);
+        }
+
+        .modal-sheet {
+            background: #FFFFFF;
+            width: 100%;
+            border-radius: 24px 24px 0 0;
+            padding: 20px;
+            max-height: 85vh;
+            overflow-y: auto;
+            animation: slideUp 0.3s ease-out;
+        }
+
+        @keyframes slideUp {
+            from { transform: translateY(100%); }
+            to { transform: translateY(0); }
+        }
+
+        .modal-title {
+            font-size: 17px;
+            font-weight: 900;
+            color: var(--dark);
+            margin-bottom: 6px;
+        }
+
+        .modal-sub {
+            font-size: 12px;
+            color: var(--text-sub);
+            margin-bottom: 16px;
+        }
+
+        .form-group {
+            margin-bottom: 14px;
+        }
+
+        .form-label {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--text-main);
+            margin-bottom: 6px;
+            display: block;
+        }
+
+        .form-control {
+            width: 100%;
+            padding: 10px 14px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            font-size: 14px;
+            font-family: inherit;
+            background: #F8FAFC;
+        }
+
+        .form-control:focus {
+            outline: none;
+            border-color: var(--primary);
+            background: #FFFFFF;
+        }
+
+        .price-notice {
+            background: #EFF6FF;
+            border: 1px solid #BFDBFE;
+            padding: 10px 12px;
+            border-radius: 10px;
+            font-size: 12px;
+            color: #1D4ED8;
+            margin-bottom: 16px;
+        }
+
+        .modal-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 18px;
+        }
+
+        /* Floating refresh */
+        .btn-float-refresh {
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            background: var(--dark);
+            color: #FFFFFF;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+            cursor: pointer;
+        }
+
+        /* Print styles for 80mm Thermal Printer */
+        @media print {
+            body * {
+                visibility: hidden !important;
+            }
+            #thermalReceiptArea, #thermalReceiptArea * {
+                visibility: visible !important;
+            }
+            #thermalReceiptArea {
+                position: absolute !important;
+                left: 0 !important;
+                top: 0 !important;
+                width: 76mm !important;
+                margin: 0 auto !important;
+                padding: 3mm !important;
+                font-family: 'Cairo', monospace, sans-serif !important;
+                font-size: 11px !important;
+                color: #000 !important;
+                background: #fff !important;
+                display: block !important;
+                line-height: 1.35 !important;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Header with Driver Info & Live GPS Toggle -->
+    <header class="driver-header">
+        <div class="header-top">
+            <div class="driver-info">
+                <div class="driver-avatar">
+                    <i class="fa-solid fa-truck-ramp-box"></i>
+                </div>
+                <div class="driver-details">
+                    <h2 id="driverHeaderName">سائق التوزيع (تروسيكل 1)</h2>
+                    <p><i class="fa-solid fa-location-dot"></i> خط سير: كفر حمزة - الخانكة</p>
+                </div>
+            </div>
+            <div class="gps-badge" id="gpsBadge" onclick="toggleGpsSimulation()">
+                <div class="gps-dot"></div>
+                <span id="gpsText">GPS مباشر</span>
+            </div>
+        </div>
+
+        <!-- Summary Metrics -->
+        <div class="summary-bar">
+            <div class="stat-item">
+                <div class="stat-val" id="statCartons">0</div>
+                <div class="stat-lbl">كرتونة بالتروسيكل</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-val cash" id="statCashExpected">0 ج.م</div>
+                <div class="stat-lbl">المطلوب تحصيله</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-val" id="statStores">0 / 0</div>
+                <div class="stat-lbl">المحلات المنجزة</div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Filters Chips -->
+    <div class="filters-wrap">
+        <div class="chip active" onclick="filterOrders('all', this)">كل الطلبيات</div>
+        <div class="chip" onclick="filterOrders('pending', this)">قيد التوصيل</div>
+        <div class="chip" onclick="filterOrders('delivered', this)">تم التسليم</div>
+        <div class="chip" onclick="filterOrders('returned', this)">بها مرتجعات</div>
+    </div>
+
+    <!-- Orders Cards List -->
+    <div class="orders-container" id="ordersContainer">
+        <div style="text-align: center; padding: 40px; color: var(--text-sub);">
+            <i class="fa-solid fa-spinner fa-spin fa-2x"></i>
+            <p style="margin-top: 10px;">جاري تحميل خط سير التروسيكل اليومي...</p>
+        </div>
+    </div>
+
+    <!-- Floating Refresh Button -->
+    <button class="btn-float-refresh" onclick="loadDriverOrders()" title="تحديث خط السير">
+        <i class="fa-solid fa-rotate"></i>
+    </button>
+
+    <!-- Doorstep Return Modal -->
+    <div class="modal-overlay" id="returnModal">
+        <div class="modal-sheet">
+            <h3 class="modal-title">🔄 تسجيل مرتجع فوري على باب المحل</h3>
+            <p class="modal-sub">يتم احتساب سعر المرتجع بالسعر الأصلي المسجل في الفاتورة فقط لحماية التاجر والمخزن.</p>
+
+            <input type="hidden" id="returnOrderId">
+
+            <div class="form-group">
+                <label class="form-label">اختر الصنف المراد ارتجاعه من الفاتورة:</label>
+                <select class="form-control" id="returnProductSelect" onchange="updateReturnPriceInfo()">
+                    <!-- Options populated dynamically -->
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">عدد الكراتين المرتجعة:</label>
+                <input type="number" class="form-control" id="returnQtyInput" min="1" value="1" oninput="updateReturnPriceInfo()">
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">سبب الارتجاع على الباب:</label>
+                <select class="form-control" id="returnReasonSelect">
+                    <option value="تلف وكسر في العبوة أثناء النقل">تلف وكسر في العبوة أثناء النقل</option>
+                    <option value="البقال طلب إلغاء الصنف لعدم توفر سيولة">البقال طلب إلغاء الصنف لعدم توفر سيولة</option>
+                    <option value="خطأ في تحميل الصنف من المخزن">خطأ في تحميل الصنف من المخزن</option>
+                    <option value="نقص في وزن أو عدد القطع">نقص في وزن أو عدد القطع</option>
+                </select>
+            </div>
+
+            <div class="price-notice" id="priceNoticeBox">
+                سعر كرتونة الفاتورة الأصلي: <strong>0 ج.م</strong><br>
+                المبلغ المخصوم من كاش الفاتورة: <strong>0 ج.م</strong>
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn-action" style="background:#E2E8F0; color:var(--text-main);" onclick="closeReturnModal()">إلغاء</button>
+                <button class="btn-action btn-return" onclick="submitDoorstepReturn()">تأكيد المرتجع والخصم</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- JavaScript Logic -->
+    <script>
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        let allOrders = [];
+        let currentFilter = 'all';
+        let gpsActive = true;
+        let gpsInterval = null;
+
+        // Coordinates for Kafr Hamza
+        let currentLat = 30.2241;
+        let currentLng = 31.3642;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            loadDriverOrders();
+            startGpsSimulation();
+
+            // Auto-refresh driver orders every 8 seconds
+            setInterval(loadDriverOrders, 8000);
+        });
+
+        // Load driver orders from server with offline cache resilience
+        async function loadDriverOrders() {
+            try {
+                const res = await fetch('/api/driver/orders');
+                if (!res.ok) throw new Error("Server status: " + res.status);
+                const data = await res.json();
+                allOrders = data || [];
+                try {
+                    localStorage.setItem('ikhlas_driver_cached_orders', JSON.stringify(allOrders));
+                } catch (_) {}
+                updateOfflineIndicator(false);
+                renderSummary();
+                renderOrders();
+            } catch (err) {
+                console.warn("Offline or connection error:", err.message);
+                updateOfflineIndicator(true);
+                // If in-memory orders is empty, try loading from local cache
+                if (allOrders.length === 0) {
+                    try {
+                        const cached = localStorage.getItem('ikhlas_driver_cached_orders');
+                        if (cached) {
+                            allOrders = JSON.parse(cached) || [];
+                            renderSummary();
+                            renderOrders();
+                            return;
+                        }
+                    } catch (_) {}
+                    document.getElementById('ordersContainer').innerHTML = `
+                        <div style="text-align: center; padding: 40px; color: var(--danger); background: white; border-radius: 16px; border: 1px solid var(--border);">
+                            <i class="fa-solid fa-circle-exclamation fa-2x"></i>
+                            <p style="margin-top: 10px; font-weight: 700;">جاري محاولة الاتصال بالسيرفر...</p>
+                            <small style="color: var(--text-sub);">تأكد من تشغيل الشبكة، وسيتم تحديث الفواتير تلقائياً فور الاتصال</small>
+                        </div>
+                    `;
+                }
+            }
+        }
+
+        function updateOfflineIndicator(isOffline) {
+            let banner = document.getElementById('driverOfflineBanner');
+            if (isOffline) {
+                if (!banner) {
+                    banner = document.createElement('div');
+                    banner.id = 'driverOfflineBanner';
+                    banner.style.cssText = 'background: #f59e0b; color: #000; font-size: 11px; font-weight: 800; padding: 6px 12px; text-align: center; position: sticky; top: 76px; z-index: 99;';
+                    banner.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> وضع العمل بدون إنترنت (محلي) - جاري إعادة المزامنة تلقائياً...';
+                    document.body.insertBefore(banner, document.body.children[1]);
+                }
+            } else if (banner) {
+                banner.remove();
+            }
+        }
+
+        // Render Summary Bar
+        function renderSummary() {
+            let totalCartons = 0;
+            let cashExpected = 0;
+            let deliveredCount = 0;
+
+            allOrders.forEach(o => {
+                totalCartons += (o.total_cartons || 0);
+                if (o.status !== 'تم التسليم بالكامل' && o.status !== 'تم التسليم مع مرتجع جزئي') {
+                    cashExpected += (o.total_amount || 0);
+                } else {
+                    deliveredCount++;
+                }
+            });
+
+            document.getElementById('statCartons').innerText = totalCartons;
+            document.getElementById('statCashExpected').innerText = cashExpected.toLocaleString('ar-EG') + ' ج.م';
+            document.getElementById('statStores').innerText = `${deliveredCount} / ${allOrders.length}`;
+        }
+
+        // Render Orders List
+        function renderOrders() {
+            const container = document.getElementById('ordersContainer');
+            
+            let filtered = allOrders;
+            if (currentFilter === 'pending') {
+                filtered = allOrders.filter(o => o.status === 'قيد التجهيز' || o.status === 'خرج للتوصيل بالتروسيكل');
+            } else if (currentFilter === 'delivered') {
+                filtered = allOrders.filter(o => o.status === 'تم التسليم بالكامل' || o.status === 'تم التسليم مع مرتجع جزئي');
+            } else if (currentFilter === 'returned') {
+                filtered = allOrders.filter(o => (o.returns && o.returns.length > 0) || (o.returned_amount > 0));
+            }
+
+            if (filtered.length === 0) {
+                container.innerHTML = `
+                    <div style="text-align: center; padding: 40px; color: var(--text-sub); background: white; border-radius: 16px; border: 1px solid var(--border);">
+                        <i class="fa-solid fa-clipboard-check fa-2x" style="color: #CBD5E1;"></i>
+                        <p style="margin-top: 10px; font-weight: 700;">لا توجد طلبيات تطابق هذا التصنيف حالياً</p>
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = filtered.map(order => {
+                const isDelivered = order.status === 'تم التسليم بالكامل' || order.status === 'تم التسليم مع مرتجع جزئي';
+                const hasReturns = (order.returns && order.returns.length > 0) || (order.returned_amount > 0);
+
+                let statusClass = 'status-pending';
+                if (order.status === 'خرج للتوصيل بالتروسيكل') statusClass = 'status-shipping';
+                if (order.status === 'تم التسليم بالكامل') statusClass = 'status-delivered';
+                if (order.status === 'تم التسليم مع مرتجع جزئي') statusClass = 'status-returned';
+
+                const itemsHtml = (order.items || []).map(it => `
+                    <div class="item-row">
+                        <span class="item-name">${escapeHtml(it.product_name)}</span>
+                        <span class="item-qty">${it.quantity_cartons} كرتونة</span>
+                        <span class="item-price">${Number(it.subtotal).toLocaleString('ar-EG')} ج.م</span>
+                    </div>
+                `).join('');
+
+                const returnsHtml = hasReturns ? `
+                    <div class="returns-alert">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <strong>تم تسجيل مرتجع على الباب:</strong>
+                        خصم ${Number(order.returned_amount).toLocaleString('ar-EG')} ج.م من الفاتورة وأعيدت البضاعة للمخزن.
+                    </div>
+                ` : '';
+
+                const safeAddress = escapeHtml(order.address_details || order.zone_name || 'كفر حمزة');
+                const rawAddressParam = (order.address_details || order.zone_name || '').replace(/['"\\]/g, '');
+
+                return `
+                    <div class="order-card" id="card-${order.id}">
+                        <div class="order-card-header">
+                            <div class="order-num">
+                                <i class="fa-solid fa-file-invoice" style="color: var(--primary);"></i>
+                                ${escapeHtml(order.order_number)}
+                            </div>
+                            <span class="status-pill ${statusClass}">${escapeHtml(order.status)}</span>
+                        </div>
+
+                        <div class="order-card-body">
+                            <div class="store-headline">
+                                <div>
+                                    <div class="store-title">${escapeHtml(order.store_name)}</div>
+                                    <div class="store-owner">${escapeHtml(order.owner_name)} • ${escapeHtml(order.delivery_slot || 'الفترة المسائية')}</div>
+                                </div>
+                                <span style="font-size: 11px; background: #EEF2F6; padding: 4px 8px; border-radius: 6px; font-weight: 700;">
+                                    ${escapeHtml(order.payment_method)}
+                                </span>
+                            </div>
+
+                            <div class="address-box">
+                                <i class="fa-solid fa-map-pin" style="color: #E11D48;"></i>
+                                <span>${escapeHtml(order.zone_name || 'كفر حمزة')} - ${escapeHtml(order.address_details || 'بجوار المسجد الكبير')} ${order.landmark ? `(${escapeHtml(order.landmark)})` : ''}</span>
+                            </div>
+
+                            <div class="quick-contact-bar">
+                                <a href="tel:${encodeURIComponent(order.store_phone)}" class="btn-contact btn-call">
+                                    <i class="fa-solid fa-phone"></i>
+                                    اتصال بالبقال (${escapeHtml(order.store_phone)})
+                                </a>
+                                <button class="btn-contact btn-nav" onclick="openGoogleMaps('${rawAddressParam}')">
+                                    <i class="fa-solid fa-location-arrow"></i>
+                                    خريطة المحل
+                                </button>
+                            </div>
+
+                            <div class="items-section">
+                                <div class="items-header">
+                                    <span>أصناف الفاتورة (${order.total_cartons} كرتونة):</span>
+                                    <span>سعر الشراء</span>
+                                </div>
+                                ${itemsHtml}
+                            </div>
+
+                            ${returnsHtml}
+
+                            <div class="order-footer">
+                                <div class="total-row">
+                                    <span class="total-label">المبلغ المطلوب تحصيله كاش:</span>
+                                    <span class="total-amount">${Number(order.total_amount).toLocaleString('ar-EG')} ج.م</span>
+                                </div>
+
+                                <div class="action-buttons-group">
+                                    <button class="btn-action btn-return" onclick="openReturnModal(${order.id})" ${isDelivered ? 'disabled style="opacity:0.5"' : ''}>
+                                        <i class="fa-solid fa-rotate-left"></i>
+                                        مرتجع بالباب
+                                    </button>
+                                    <button class="btn-action btn-deliver" onclick="confirmDelivery(${order.id})" ${isDelivered ? 'disabled' : ''}>
+                                        <i class="fa-solid fa-circle-check"></i>
+                                        ${isDelivered ? 'تم التسليم بالكامل' : 'تم التسليم وتحصيل الكاش'}
+                                    </button>
+                                </div>
+                                <button class="btn-action btn-print-receipt" onclick="printThermalInvoice(${order.id})" style="background:#334155; color:#fff; width:100%; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px; border-radius:10px; border:none; padding:11px; font-weight:700; cursor:pointer;">
+                                    <i class="fa-solid fa-print"></i>
+                                    طباعة ريست الفاتورة (80mm)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // Filter chips handler
+        function filterOrders(filter, element) {
+            currentFilter = filter;
+            document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+            element.classList.add('active');
+            renderOrders();
+        }
+
+        // Open Doorstep Return Modal
+        function openReturnModal(orderId) {
+            const order = allOrders.find(o => o.id === orderId);
+            if (!order || !order.items || order.items.length === 0) {
+                alert("لا توجد أصناف قابلة للارتجاع في هذه الفاتورة");
+                return;
+            }
+
+            document.getElementById('returnOrderId').value = orderId;
+            const select = document.getElementById('returnProductSelect');
+            select.innerHTML = order.items.map(it => `
+                <option value="${it.product_id}" data-price="${it.unit_price}" data-max="${it.quantity_cartons}">
+                    ${it.product_name} (سعر الفاتورة: ${it.unit_price} ج.م - المتاح: ${it.quantity_cartons} كرتونة)
+                </option>
+            `).join('');
+
+            document.getElementById('returnQtyInput').value = 1;
+            updateReturnPriceInfo();
+            document.getElementById('returnModal').style.display = 'flex';
+        }
+
+        function closeReturnModal() {
+            document.getElementById('returnModal').style.display = 'none';
+        }
+
+        // Update price info in return modal
+        function updateReturnPriceInfo() {
+            const select = document.getElementById('returnProductSelect');
+            const selectedOpt = select.options[select.selectedIndex];
+            if (!selectedOpt) return;
+
+            const unitPrice = parseFloat(selectedOpt.getAttribute('data-price')) || 0;
+            const maxQty = parseInt(selectedOpt.getAttribute('data-max')) || 1;
+            let qty = parseInt(document.getElementById('returnQtyInput').value) || 1;
+
+            if (qty > maxQty) {
+                qty = maxQty;
+                document.getElementById('returnQtyInput').value = maxQty;
+            }
+
+            const refundTotal = unitPrice * qty;
+            document.getElementById('priceNoticeBox').innerHTML = `
+                سعر كرتونة الفاتورة الأصلي: <strong>${unitPrice} ج.م</strong><br>
+                المبلغ الذي سيتم خصمه من كاش الفاتورة: <strong>${refundTotal.toLocaleString('ar-EG')} ج.م</strong>
+            `;
+        }
+
+        // Submit Doorstep Return to Server
+        async function submitDoorstepReturn() {
+            const orderId = document.getElementById('returnOrderId').value;
+            const productId = document.getElementById('returnProductSelect').value;
+            const qty = document.getElementById('returnQtyInput').value;
+            const reason = document.getElementById('returnReasonSelect').value;
+
+            try {
+                const res = await fetch(`/api/driver/orders/${orderId}/return`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        product_id: productId,
+                        returned_cartons: qty,
+                        return_reason: reason
+                    })
+                });
+
+                const result = await res.json();
+                if (result.success) {
+                    alert(result.message);
+                    closeReturnModal();
+                    loadDriverOrders();
+                } else {
+                    alert(result.error || "حدث خطأ أثناء تسجيل المرتجع");
+                }
+            } catch (err) {
+                alert("تعذر الاتصال بالسيرفر لتسجيل المرتجع");
+            }
+        }
+
+        // Confirm Delivery & Collect Cash
+        async function confirmDelivery(orderId) {
+            const order = allOrders.find(o => o.id === orderId);
+            if (!order) return;
+
+            const confirmMsg = `تأكيد تسليم طلبية ${order.store_name}؟\nالمبلغ المحصل كاش: ${order.total_amount} ج.م`;
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                const res = await fetch(`/api/driver/orders/${orderId}/deliver`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        collected_cash: order.total_amount,
+                        driver_notes: 'تم التسليم باليد واستلام الكاش'
+                    })
+                });
+
+                const result = await res.json();
+                if (result.success) {
+                    alert(result.message);
+                    loadDriverOrders();
+                } else {
+                    alert(result.error || "حدث خطأ أثناء تسليم الطلبية");
+                }
+            } catch (err) {
+                alert("تعذر الاتصال بالسيرفر لإتمام التسليم");
+            }
+        }
+
+        // Open Maps
+        function openGoogleMaps(query) {
+            const fullQuery = encodeURIComponent(`${query}, الخانكة, القليوبية, مصر`);
+            window.open(`https://www.google.com/maps/search/?api=1&query=${fullQuery}`, '_blank');
+        }
+
+        // GPS Simulation Toggle
+        function toggleGpsSimulation() {
+            gpsActive = !gpsActive;
+            const badge = document.getElementById('gpsBadge');
+            const text = document.getElementById('gpsText');
+            if (gpsActive) {
+                badge.className = 'gps-badge';
+                text.innerText = 'GPS مباشر';
+                startGpsSimulation();
+            } else {
+                badge.className = 'gps-badge offline';
+                text.innerText = 'GPS متوقف';
+                clearInterval(gpsInterval);
+            }
+        }
+
+        function startGpsSimulation() {
+            if (gpsInterval) clearInterval(gpsInterval);
+            gpsInterval = setInterval(async () => {
+                if (!gpsActive) return;
+                // Minor realistic jitter around Kafr Hamza
+                currentLat += (Math.random() - 0.5) * 0.0005;
+                currentLng += (Math.random() - 0.5) * 0.0005;
+
+                try {
+                    await fetch('/api/driver/location', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            lat: currentLat,
+                            lng: currentLng,
+                            speed: 22 + Math.floor(Math.random() * 8),
+                            heading: 90
+                        })
+                    });
+                } catch (e) {
+                    // silently ignore background gps sync fails
+                }
+            }, 5000);
+        }
+
+        // Print 80mm Thermal Invoice for Bluetooth / Portable Printer
+        function printThermalInvoice(orderId) {
+            const order = allOrders.find(o => o.id === orderId);
+            if (!order) {
+                alert("تعذر العثور على بيانات الفاتورة للطباعة");
+                return;
+            }
+
+            const receipt = document.getElementById('thermalReceiptArea');
+            if (!receipt) return;
+
+            const now = new Date();
+            const dateStr = now.toLocaleDateString('ar-EG', { year: 'numeric', month: '2-digit', day: '2-digit' });
+            const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+
+            // Generate items rows
+            const itemsRows = (order.items || []).map(it => `
+                <tr>
+                    <td style="padding: 4px 0; text-align: right; border-bottom: 1px dotted #ccc;">
+                        <strong>${escapeHtml(it.product_name)}</strong>
+                    </td>
+                    <td style="padding: 4px 0; text-align: center; border-bottom: 1px dotted #ccc;">
+                        ${it.quantity_cartons}
+                    </td>
+                    <td style="padding: 4px 0; text-align: center; border-bottom: 1px dotted #ccc;">
+                        ${it.unit_price}
+                    </td>
+                    <td style="padding: 4px 0; text-align: left; border-bottom: 1px dotted #ccc; font-weight: bold;">
+                        ${Number(it.subtotal || (it.quantity_cartons * it.unit_price)).toLocaleString('ar-EG')}
+                    </td>
+                </tr>
+            `).join('');
+
+            // Doorstep returns section
+            let returnsSection = '';
+            if ((order.returns && order.returns.length > 0) || (order.returned_amount > 0)) {
+                const returnRows = (order.returns || []).map(r => `
+                    <tr>
+                        <td style="padding: 2px 0; color: #b91c1c; text-align: right;">${escapeHtml(r.product_name)} (${r.returned_cartons} كرتونة)</td>
+                        <td style="padding: 2px 0; color: #b91c1c; text-align: left; font-weight: bold;">-${Number(r.refund_total).toLocaleString('ar-EG')} ج.م</td>
+                    </tr>
+                `).join('');
+
+                returnsSection = `
+                    <div style="margin: 8px 0; padding: 6px; border: 1px dashed #b91c1c; border-radius: 4px; background: #fff5f5;">
+                        <div style="font-weight: bold; color: #b91c1c; font-size: 11px; margin-bottom: 4px;">
+                            ⚠️ مرتجع فوري على باب المحل:
+                        </div>
+                        <table style="width: 100%; font-size: 10px; border-collapse: collapse;">
+                            ${returnRows}
+                        </table>
+                        <div style="display: flex; justify-content: space-between; font-weight: bold; color: #b91c1c; font-size: 11px; margin-top: 4px; border-top: 1px dotted #b91c1c; padding-top: 3px;">
+                            <span>إجمالي المخصوم بالباب:</span>
+                            <span>-${Number(order.returned_amount || 0).toLocaleString('ar-EG')} ج.م</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            const originalTotal = (order.total_amount + (order.returned_amount || 0));
+
+            receipt.innerHTML = `
+                <div style="text-align: center; border-bottom: 2px dashed #000; padding-bottom: 8px; margin-bottom: 8px;">
+                    <h2 style="font-size: 16px; font-weight: 900; margin: 0 0 2px 0;">مشروع الإخلاص للجملة والتوزيع</h2>
+                    <p style="font-size: 11px; margin: 0; font-weight: 600;">كفر حمزة - مركز الخانكة - القليوبية</p>
+                    <p style="font-size: 10px; margin: 2px 0 0 0;">توزيع بضاعة السوبرماركت بالتروسيكل | هاتف: 01012345678</p>
+                    <div style="margin-top: 6px; padding: 3px 8px; background: #000; color: #fff; display: inline-block; font-weight: 900; font-size: 12px; border-radius: 4px;">
+                        فاتورة تسليم جملة
+                    </div>
+                </div>
+
+                <div style="font-size: 11px; margin-bottom: 8px; border-bottom: 1px dashed #000; padding-bottom: 6px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+                        <span>رقم الفاتورة: <strong>${escapeHtml(order.order_number)}</strong></span>
+                        <span>التاريخ: ${dateStr}</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+                        <span>الوقت: ${timeStr}</span>
+                        <span>المندوب: ${escapeHtml(order.driver_name || 'سائق التروسيكل (خط السير)')}</span>
+                    </div>
+                    <div style="margin-top: 4px; padding-top: 4px; border-top: 1px dotted #ccc;">
+                        <div>المحل: <strong>${escapeHtml(order.store_name)}</strong></div>
+                        <div>التاجر: <strong>${escapeHtml(order.owner_name || '-')}</strong> | هاتف: ${escapeHtml(order.store_phone)}</div>
+                        <div>المنطقة: ${escapeHtml(order.zone_name || 'كفر حمزة')} - ${escapeHtml(order.address_details || '')}</div>
+                        <div>طريقة السداد: <strong>${escapeHtml(order.payment_method || 'كاش عند الاستلام')}</strong></div>
+                    </div>
+                </div>
+
+                <table style="width: 100%; font-size: 11px; border-collapse: collapse; margin-bottom: 8px;">
+                    <thead>
+                        <tr style="border-bottom: 1px solid #000;">
+                            <th style="text-align: right; padding-bottom: 4px;">الصنف</th>
+                            <th style="text-align: center; padding-bottom: 4px;">كمية</th>
+                            <th style="text-align: center; padding-bottom: 4px;">سعر</th>
+                            <th style="text-align: left; padding-bottom: 4px;">الإجمالي</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${itemsRows}
+                    </tbody>
+                </table>
+
+                ${returnsSection}
+
+                <div style="border-top: 2px dashed #000; padding-top: 6px; margin-bottom: 10px; font-size: 12px;">
+                    ${order.returned_amount > 0 ? `
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 2px;">
+                            <span>إجمالي البضاعة الأصلية:</span>
+                            <span>${originalTotal.toLocaleString('ar-EG')} ج.م</span>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; margin-bottom: 4px; color: #b91c1c;">
+                            <span>خصم المرتجع على الباب:</span>
+                            <span>-${order.returned_amount.toLocaleString('ar-EG')} ج.م</span>
+                        </div>
+                    ` : ''}
+                    <div style="display: flex; justify-content: space-between; font-size: 15px; font-weight: 900; background: #f1f5f9; padding: 6px 8px; border-radius: 6px; border: 1px solid #000;">
+                        <span>الصافي المطلوب كاش:</span>
+                        <span>${order.total_amount.toLocaleString('ar-EG')} ج.م</span>
+                    </div>
+                </div>
+
+                <div style="text-align: center; font-size: 10px; border-top: 1px dashed #000; padding-top: 6px;">
+                    <p style="margin: 0 0 2px 0; font-weight: bold;">*** شكراً لتعاملكم مع مخازن الإخلاص ***</p>
+                    <p style="margin: 0 0 6px 0;">البضاعة المباعة ترد وتستبدل فوراً على باب المحل مع مندوب التروسيكل</p>
+                    <div style="display: flex; justify-content: space-between; margin-top: 12px; font-size: 11px;">
+                        <div>توقيع المندوب: ...........</div>
+                        <div>توقيع المستلم: ...........</div>
+                    </div>
+                </div>
+            `;
+
+            // Trigger thermal printer
+            window.print();
+        }
+    </script>
+
+    <!-- Hidden Thermal Receipt Area for 80mm Printing -->
+    <div id="thermalReceiptArea" style="display: none;"></div>
+</body>
+</html>

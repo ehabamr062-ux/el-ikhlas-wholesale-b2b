@@ -1,0 +1,12 @@
+{
+  "name": "الإخلاص للجملة والتوزيع B2B",
+  "short_name": "الإخلاص B2B",
+  "description": "منظومة الإخلاص للجملة والتوزيع والطلبات السريعة B2B",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f1f5f9",
+  "theme_color": "#10b981",
+  "dir": "rtl",
+  "lang": "ar"
+}

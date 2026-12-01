@@ -1,0 +1,91 @@
+{
+  "categories": [
+    { "id": 1, "name": "زيوت وسمن", "icon": "oil-can" },
+    { "id": 2, "name": "سكر وبقوليات ومكرونة", "icon": "wheat-awn" },
+    { "id": 3, "name": "مشروبات ومياه غازية", "icon": "bottle-water" },
+    { "id": 4, "name": "شيبسي وبسكويت وحلويات", "icon": "cookie" },
+    { "id": 5, "name": "معلبات وأجبان", "icon": "box" },
+    { "id": 6, "name": "منظفات وعناية منزلية", "icon": "soap" }
+  ],
+  "zones": [],
+  "products": [
+    {
+      "id": 1,
+      "category_id": 1,
+      "name": "زيت الهضبة خليط",
+      "brand": "الهضبة",
+      "unit_description": "كرتونة 12 زجاجة (700 مل)",
+      "pieces_per_carton": 12,
+      "cost_price": 545,
+      "wholesale_price": 580,
+      "retail_suggested_price": 52,
+      "stock_cartons": 150,
+      "min_order_cartons": 1
+    },
+    {
+      "id": 2,
+      "category_id": 1,
+      "name": "زيت أوليكس (Olex) خليط",
+      "brand": "أوليكس",
+      "unit_description": "كرتونة 12 زجاجة (800 مل)",
+      "pieces_per_carton": 12,
+      "cost_price": 598,
+      "wholesale_price": 640,
+      "retail_suggested_price": 58,
+      "stock_cartons": 120,
+      "min_order_cartons": 1
+    },
+    {
+      "id": 3,
+      "category_id": 2,
+      "name": "سكر حبيبة أبيض ناعم 1 كجم",
+      "brand": "حبيبة",
+      "unit_description": "باكتة 10 كيس (10 كجم)",
+      "pieces_per_carton": 10,
+      "cost_price": 292,
+      "wholesale_price": 310,
+      "retail_suggested_price": 33,
+      "stock_cartons": 200,
+      "min_order_cartons": 2
+    },
+    {
+      "id": 4,
+      "category_id": 3,
+      "name": "بيبسي عائلي 2.5 لتر",
+      "brand": "Pepsi",
+      "unit_description": "شرينك 6 زجاجات (2.5 لتر)",
+      "pieces_per_carton": 6,
+      "cost_price": 178,
+      "wholesale_price": 195,
+      "retail_suggested_price": 35,
+      "stock_cartons": 180,
+      "min_order_cartons": 1
+    },
+    {
+      "id": 5,
+      "category_id": 3,
+      "name": "بيبسي لتر ونصف (1.5 لتر)",
+      "brand": "Pepsi",
+      "unit_description": "شرينك 6 زجاجات (1.5 لتر)",
+      "pieces_per_carton": 6,
+      "cost_price": 142,
+      "wholesale_price": 155,
+      "retail_suggested_price": 28,
+      "stock_cartons": 140,
+      "min_order_cartons": 1
+    },
+    {
+      "id": 6,
+      "category_id": 3,
+      "name": "مشروب فيوري (Fury)",
+      "brand": "Fury",
+      "unit_description": "كرتونة 24 كانز / عبوة",
+      "pieces_per_carton": 24,
+      "cost_price": 215,
+      "wholesale_price": 240,
+      "retail_suggested_price": 12,
+      "stock_cartons": 90,
+      "min_order_cartons": 1
+    }
+  ]
+}
