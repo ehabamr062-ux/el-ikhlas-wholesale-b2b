@@ -309,10 +309,14 @@ function initDatabase() {
             // Order items unit cost
             "ALTER TABLE order_items ADD COLUMN unit_cost REAL DEFAULT 0.0",
             "ALTER TABLE products ADD COLUMN units_json TEXT DEFAULT '[]'",
-            // Tricycle GPS
+            // Tricycle GPS & daily run lifecycle
+            "ALTER TABLE orders ADD COLUMN tricycle_run_id INTEGER",
             "ALTER TABLE tricycle_runs ADD COLUMN current_lat REAL DEFAULT 30.2241",
             "ALTER TABLE tricycle_runs ADD COLUMN current_lng REAL DEFAULT 31.3642",
-            "ALTER TABLE tricycle_runs ADD COLUMN last_gps_update DATETIME"
+            "ALTER TABLE tricycle_runs ADD COLUMN last_gps_update DATETIME",
+            "ALTER TABLE tricycle_runs ADD COLUMN opened_at DATETIME",
+            "ALTER TABLE tricycle_runs ADD COLUMN closed_at DATETIME",
+            "ALTER TABLE tricycle_runs ADD COLUMN closing_notes TEXT"
         ];
 
         db.serialize(() => {
@@ -3117,58 +3121,316 @@ app.post('/api/admin/returns', requireAdminAuth, async (req, res) => {
     }
 });
 
-// 17.3 تسليم الطلبية وتحصيل الكاش وإغلاق الفاتورة مع حساب الأرباح (مؤمن ضد التكرار وبصلاحية السائق أو المدير)
-app.post('/api/driver/orders/:id/deliver', requireDriverAuth, (req, res) => {
+// دالة مساعدة لحساب تقرير نهاية يومية التروسيكل
+async function buildTricycleRunReport(runId) {
+    const run = await dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ?", [runId]);
+    if (!run) throw new HttpError(404, "اليومية غير موجودة");
+
+    const orders = await dbAllAsync(
+        `SELECT o.id, o.order_number, o.store_id, s.store_name, o.payment_method, o.driver_notes,
+                o.status, o.total_amount, o.returned_amount, o.total_cartons, o.delivered_at, o.created_at
+         FROM orders o
+         LEFT JOIN stores s ON o.store_id = s.id
+         WHERE o.tricycle_run_id = ?
+         ORDER BY o.id DESC`,
+        [runId]
+    );
+
+    const pendingRow = await dbGetAsync(
+        "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
+    );
+    const pendingOrdersCount = pendingRow ? (pendingRow.cnt || 0) : 0;
+
+    let fullDeliveredCount = 0;
+    let partialReturnCount = 0;
+    let cashCount = 0;
+    let cashTotal = 0;
+    let walletCount = 0;
+    let walletTotal = 0;
+    let creditCount = 0;
+    let creditTotal = 0;
+    let returnsFromOrders = 0;
+
+    const orderIds = [];
+    for (const o of orders) {
+        orderIds.push(o.id);
+        if (o.status === 'تم التسليم مع مرتجع جزئي') partialReturnCount++;
+        else if (o.status === 'تم التسليم بالكامل') fullDeliveredCount++;
+
+        const notesStr = String(o.driver_notes || '');
+        const amt = Number(o.total_amount) || 0;
+        if (o.payment_method === 'آجل' || notesStr.includes('طريقة الدفع: آجل')) {
+            creditCount++;
+            creditTotal += amt;
+        } else if (o.payment_method === 'محفظة' || notesStr.includes('طريقة الدفع: محفظة')) {
+            walletCount++;
+            walletTotal += amt;
+        } else {
+            cashCount++;
+            cashTotal += amt;
+        }
+        returnsFromOrders += (Number(o.returned_amount) || 0);
+    }
+
+    let returns = [];
+    if (orderIds.length > 0) {
+        const ph = orderIds.map(() => '?').join(',');
+        returns = await dbAllAsync(
+            `SELECT r.id, r.order_id, o.order_number, p.name as product_name,
+                    r.returned_cartons, r.original_unit_price, r.refund_total, r.return_reason, r.created_at
+             FROM order_returns r
+             JOIN orders o ON r.order_id = o.id
+             LEFT JOIN products p ON r.product_id = p.id
+             WHERE r.order_id IN (${ph})
+             ORDER BY r.id DESC`,
+            orderIds
+        );
+    }
+
+    const totalReturnsAmount = returns.length > 0
+        ? Math.round(returns.reduce((s, r) => s + (Number(r.refund_total) || 0), 0) * 100) / 100
+        : Math.round(returnsFromOrders * 100) / 100;
+    const totalCashExpected = Math.round((Number(run.total_cash_expected) || cashTotal) * 100) / 100;
+    const totalCashCollected = Math.round((Number(run.total_cash_collected) || 0) * 100) / 100;
+
+    return {
+        run,
+        deliveredOrdersCount: fullDeliveredCount + partialReturnCount,
+        fullDeliveredCount,
+        partialReturnCount,
+        pendingOrdersCount,
+        totalCashExpected,
+        totalCashCollected,
+        cashVariance: Math.round((totalCashCollected - totalCashExpected) * 100) / 100,
+        totalReturnsCount: returns.length,
+        totalReturnsAmount,
+        paymentBreakdown: {
+            cashCount,
+            cashTotal: Math.round(cashTotal * 100) / 100,
+            walletCount,
+            walletTotal: Math.round(walletTotal * 100) / 100,
+            creditCount,
+            creditTotal: Math.round(creditTotal * 100) / 100
+        },
+        orders,
+        returns
+    };
+}
+
+// 17.2.5 إدارة يومية التروسيكل (فتح / قائمة / تقفيل / تقرير نهاية اليوم) - محمي للإدارة
+app.get('/api/admin/tricycle-runs', requireAdminAuth, async (req, res) => {
+    try {
+        const runs = await dbAllAsync(
+            `SELECT * FROM tricycle_runs
+             ORDER BY CASE WHEN status = 'جاري التوزيع' THEN 0 ELSE 1 END, id DESC`
+        );
+        const pendingRow = await dbGetAsync(
+            "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
+        );
+        res.json({
+            runs,
+            pendingOrdersCount: pendingRow ? (pendingRow.cnt || 0) : 0
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/admin/tricycle-runs/active', requireAdminAuth, async (req, res) => {
+    try {
+        const runs = await dbAllAsync(
+            "SELECT * FROM tricycle_runs WHERE status = 'جاري التوزيع' ORDER BY id DESC"
+        );
+        res.json(runs);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/admin/tricycle-runs/open', requireAdminAuth, async (req, res) => {
+    const driverName = sanitizeText((req.body && req.body.driver_name) || '', 100);
+    const vehicleName = sanitizeText((req.body && req.body.vehicle_name) || 'تروسيكل 1', 60);
+    const zoneName = sanitizeText((req.body && req.body.zone_name) || '', 100);
+
+    if (!driverName || !zoneName) {
+        return res.status(400).json({ error: 'اسم السائق وخط السير/المنطقة مطلوبان لفتح اليومية' });
+    }
+
+    try {
+        const created = await runInTransaction(async () => {
+            const existing = await dbGetAsync(
+                "SELECT id, driver_name, zone_name FROM tricycle_runs WHERE LOWER(TRIM(driver_name)) = LOWER(TRIM(?)) AND status = 'جاري التوزيع' LIMIT 1",
+                [driverName]
+            );
+            if (existing) {
+                throw new HttpError(409, `توجد يومية مفتوحة بالفعل للسائق (${existing.driver_name}) على خط (${existing.zone_name}). قم بتقفيلها أولاً.`);
+            }
+            const ins = await dbRunAsync(
+                `INSERT INTO tricycle_runs
+                 (run_date, driver_name, vehicle_name, zone_name, total_orders, total_cash_expected, total_cash_collected, status, opened_at)
+                 VALUES (CURRENT_DATE, ?, ?, ?, 0, 0, 0, 'جاري التوزيع', CURRENT_TIMESTAMP)`,
+                [driverName, vehicleName, zoneName]
+            );
+            return dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ?", [ins.lastID]);
+        });
+        res.json({ success: true, run: created, message: `تم فتح يومية التوزيع للسائق (${driverName}) بنجاح!` });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+        console.error('[Open Tricycle Run Error]', err.message);
+        res.status(500).json({ error: 'تعذر فتح يومية التوزيع حالياً' });
+    }
+});
+
+app.post('/api/admin/tricycle-runs/:id/close', requireAdminAuth, async (req, res) => {
+    const runId = parseInt(req.params.id, 10);
+    const confirmWithPending = Boolean(req.body && req.body.confirm_close_with_pending);
+    const closingNotes = sanitizeText((req.body && req.body.closing_notes) || '', 300);
+
+    if (isNaN(runId) || runId <= 0) {
+        return res.status(400).json({ error: 'معرف اليومية غير صالح' });
+    }
+
+    try {
+        await runInTransaction(async () => {
+            const run = await dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ?", [runId]);
+            if (!run) throw new HttpError(404, 'اليومية غير موجودة');
+            if (run.status !== 'جاري التوزيع') {
+                throw new HttpError(400, 'هذه اليومية تم تقفيلها مسبقاً');
+            }
+
+            const pendingRow = await dbGetAsync(
+                "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
+            );
+            const pendingCount = pendingRow ? (pendingRow.cnt || 0) : 0;
+            if (pendingCount > 0 && !confirmWithPending) {
+                const err = new HttpError(409, `لا يمكن تقفيل اليومية لوجود (${pendingCount}) طلبية ما زالت قيد التوصيل بالتروسيكل. يلزم تأكيد التقفيل صراحةً.`);
+                err.payload = { requiresConfirmation: true, pendingOrdersCount: pendingCount };
+                throw err;
+            }
+
+            await dbRunAsync(
+                "UPDATE tricycle_runs SET status = 'تم تقفيل اليومية', closed_at = CURRENT_TIMESTAMP, closing_notes = ? WHERE id = ?",
+                [closingNotes, runId]
+            );
+        });
+
+        const report = await buildTricycleRunReport(runId);
+        res.json({
+            success: true,
+            message: 'تم تقفيل اليومية وإصدار تقرير نهاية اليوم بنجاح!',
+            report
+        });
+    } catch (err) {
+        if (err instanceof HttpError) {
+            return res.status(err.status).json(Object.assign({ success: false, error: err.message }, err.payload || {}));
+        }
+        console.error('[Close Tricycle Run Error]', err.message);
+        res.status(500).json({ error: 'تعذر تقفيل اليومية حالياً' });
+    }
+});
+
+app.get('/api/admin/tricycle-runs/:id/report', requireAdminAuth, async (req, res) => {
+    const runId = parseInt(req.params.id, 10);
+    if (isNaN(runId) || runId <= 0) {
+        return res.status(400).json({ error: 'معرف اليومية غير صالح' });
+    }
+    try {
+        const report = await buildTricycleRunReport(runId);
+        res.json({ success: true, report });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+        res.status(500).json({ error: 'تعذر تجهيز تقرير اليومية' });
+    }
+});
+
+// 17.3 تسليم الطلبية وتحصيل الكاش وربطها باليومية المفتوحة (مغلف بـ Transaction ومؤمن ضد التكرار)
+app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) => {
     const orderId = parseInt(req.params.id, 10);
-    const { collected_cash, driver_notes } = req.body || {};
+    const { collected_cash, driver_notes, tricycle_run_id } = req.body || {};
 
     if (isNaN(orderId) || orderId <= 0) {
         return res.status(400).json({ error: "معرف الطلبية غير صالح" });
     }
 
-    db.get("SELECT * FROM orders WHERE id = ?", [orderId], (err, order) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (!order) return res.status(404).json({ error: "الطلبية غير موجودة" });
+    try {
+        const result = await runInTransaction(async () => {
+            const order = await dbGetAsync("SELECT * FROM orders WHERE id = ?", [orderId]);
+            if (!order) throw new HttpError(404, "الطلبية غير موجودة");
 
-        // منع تكرار التسليم وإغلاق الفاتورة أكثر من مرة
-        if (order.status === 'تم التسليم بالكامل' || order.status === 'تم التسليم مع مرتجع جزئي') {
-            return res.status(400).json({ error: "هذه الطلبية تم تسليمها وإغلاقها مسبقاً!" });
-        }
-
-        const newStatus = (order.returned_amount > 0) ? 'تم التسليم مع مرتجع جزئي' : 'تم التسليم بالكامل';
-        const notesStr = String(order.driver_notes || '');
-        const isNonCash = order.payment_method === 'آجل' || order.payment_method === 'محفظة'
-            || notesStr.includes('طريقة الدفع: آجل') || notesStr.includes('طريقة الدفع: محفظة');
-        const finalCash = isNonCash
-            ? 0
-            : Math.max(0, (collected_cash !== undefined && collected_cash !== null) ? parseFloat(collected_cash) : order.total_amount);
-        const cleanNotes = sanitizeText(driver_notes, 200);
-
-        const sql = `
-            UPDATE orders SET 
-                status = ?,
-                delivered_at = CURRENT_TIMESTAMP,
-                driver_notes = COALESCE(NULLIF(?, ''), driver_notes)
-            WHERE id = ?
-        `;
-
-        db.run(sql, [newStatus, cleanNotes, orderId], function(err2) {
-            if (err2) return res.status(500).json({ error: err2.message });
-
-            // تحديث كاش التروسيكل المحصل للطلبات النقدية فقط
-            if (finalCash > 0) {
-                db.run("UPDATE tricycle_runs SET total_cash_collected = total_cash_collected + ? WHERE status = 'جاري التوزيع'", [finalCash]);
+            if (order.status === 'تم التسليم بالكامل' || order.status === 'تم التسليم مع مرتجع جزئي') {
+                throw new HttpError(400, "هذه الطلبية تم تسليمها وإغلاقها مسبقاً!");
             }
 
-            res.json({
-                success: true,
+            const newStatus = (order.returned_amount > 0) ? 'تم التسليم مع مرتجع جزئي' : 'تم التسليم بالكامل';
+            const notesStr = String(order.driver_notes || '');
+            const isNonCash = order.payment_method === 'آجل' || order.payment_method === 'محفظة'
+                || notesStr.includes('طريقة الدفع: آجل') || notesStr.includes('طريقة الدفع: محفظة');
+            const expectedCash = isNonCash ? 0 : Math.max(0, Number(order.total_amount) || 0);
+            const finalCash = isNonCash
+                ? 0
+                : Math.max(0, (collected_cash !== undefined && collected_cash !== null) ? parseFloat(collected_cash) : expectedCash);
+            const cleanNotes = sanitizeText(driver_notes, 200);
+
+            // ربط الطلبية باليومية المفتوحة للسائق (أو آخر يومية مفتوحة إن لم يتطابق الاسم)
+            let activeRun = null;
+            const reqRunId = parseInt(tricycle_run_id, 10);
+            if (!isNaN(reqRunId) && reqRunId > 0) {
+                activeRun = await dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ? AND status = 'جاري التوزيع'", [reqRunId]);
+            }
+            if (!activeRun && req.driver && req.driver.name) {
+                activeRun = await dbGetAsync(
+                    "SELECT * FROM tricycle_runs WHERE LOWER(TRIM(driver_name)) = LOWER(TRIM(?)) AND status = 'جاري التوزيع' ORDER BY id DESC LIMIT 1",
+                    [req.driver.name]
+                );
+            }
+            if (!activeRun) {
+                activeRun = await dbGetAsync(
+                    "SELECT * FROM tricycle_runs WHERE status = 'جاري التوزيع' ORDER BY id DESC LIMIT 1"
+                );
+            }
+
+            await dbRunAsync(
+                `UPDATE orders SET
+                    status = ?,
+                    delivered_at = CURRENT_TIMESTAMP,
+                    driver_notes = COALESCE(NULLIF(?, ''), driver_notes),
+                    tricycle_run_id = COALESCE(?, tricycle_run_id)
+                 WHERE id = ?`,
+                [newStatus, cleanNotes, activeRun ? activeRun.id : null, orderId]
+            );
+
+            if (activeRun) {
+                await dbRunAsync(
+                    `UPDATE tricycle_runs SET
+                        total_orders = total_orders + 1,
+                        total_cash_expected = total_cash_expected + ?,
+                        total_cash_collected = total_cash_collected + ?
+                     WHERE id = ? AND status = 'جاري التوزيع'`,
+                    [expectedCash, finalCash, activeRun.id]
+                );
+            }
+
+            return {
                 status: newStatus,
                 collectedCash: finalCash,
                 netProfit: order.net_profit,
-                message: `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${order.net_profit} ج.م`
-            });
+                tricycleRunId: activeRun ? activeRun.id : null
+            };
         });
-    });
+
+        res.json({
+            success: true,
+            status: result.status,
+            collectedCash: result.collectedCash,
+            netProfit: result.netProfit,
+            tricycleRunId: result.tricycleRunId,
+            message: `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${result.netProfit} ج.م`
+        });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+        console.error('[POST /api/driver/orders/:id/deliver Rolled Back]', err.message);
+        res.status(500).json({ error: 'تعذر إتمام التسليم وتم التراجع عن التغييرات' });
+    }
 });
 
 // 17.4 تحديث وقراءة إحداثيات السائق الحية (GPS Tracking)

@@ -1961,7 +1961,7 @@
                 <div class="section-header-row">
                     <div class="section-title">
                         <i class="fa-solid fa-motorcycle" style="color: var(--brand-green);"></i> 
-                        <span>شحنات وحمولات التروسيكل اليومية</span>
+                        <span>يومية التروسيكل والشحنات اليومية</span>
                     </div>
                     <div style="display: flex; gap: 10px;">
                         <a href="/driver" target="_blank" class="btn-action" style="background: #1e293b;">
@@ -1972,6 +1972,44 @@
                         </button>
                     </div>
                 </div>
+
+                <!-- إدارة يومية التروسيكل (فتح / متابعة / تقرير نهاية اليوم / تقفيل) -->
+                <div class="table-container" style="padding: 16px; margin-bottom: 18px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                        <div style="font-weight:900; font-size:1rem; color:var(--slate-800);">
+                            <i class="fa-solid fa-calendar-day" style="color:var(--brand-green);"></i>
+                            فتح ومتابعة يومية التروسيكل
+                        </div>
+                        <span id="tricyclePendingBadge" style="font-size:0.8rem; font-weight:800; color:#b45309; background:#fef3c7; padding:4px 10px; border-radius:999px;">طلبات قيد التوصيل: 0</span>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:12px;">
+                        <input type="text" id="runDriverName" class="form-input" placeholder="اسم السائق (مثال: أحمد)">
+                        <input type="text" id="runVehicleName" class="form-input" value="تروسيكل 1" placeholder="المركبة">
+                        <input type="text" id="runZoneName" class="form-input" placeholder="خط السير / المنطقة">
+                        <button type="button" class="btn-action" style="justify-content:center;" onclick="openNewTricycleRun()">
+                            <i class="fa-solid fa-play"></i> فتح يومية جديدة
+                        </button>
+                    </div>
+                    <table class="erp-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>التاريخ</th>
+                                <th>السائق والمركبة</th>
+                                <th>خط السير</th>
+                                <th>طلبات مسلّمة</th>
+                                <th>الكاش المتوقع</th>
+                                <th>الكاش المحصل</th>
+                                <th>الحالة</th>
+                                <th>الإجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tricycleRunsTableBody">
+                            <tr><td colspan="9" style="text-align:center; color:var(--slate-400);">لا توجد يوميات مسجلة بعد</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
                 <div class="table-container">
                     <table class="erp-table">
                         <thead>
@@ -3493,7 +3531,7 @@
             else if (viewId === 'viewTasks') loadTasksList();
             else if (viewId === 'viewCities') loadCities();
             else if (viewId === 'viewZones') loadZones();
-            else if (viewId === 'viewShipments') loadShipments();
+            else if (viewId === 'viewShipments') { loadTricycleRuns(); loadShipments(); }
             else if (viewId === 'viewPrep' || viewId === 'viewPrint') loadPickingSlip();
             else if (viewId === 'viewSettings') loadSettings();
             else if (viewId === 'viewCustomers') loadAdminCustomers();
@@ -6913,8 +6951,148 @@ ${itemsText}
             loadCities();
             loadZones();
             loadShipments();
+            loadTricycleRuns();
             loadPickingSlip();
             loadSettings();
+        }
+
+        // ==========================================
+        // 18. إدارة يومية التروسيكل (فتح / متابعة / تقرير / تقفيل)
+        // ==========================================
+        async function loadTricycleRuns() {
+            const tbody = document.getElementById('tricycleRunsTableBody');
+            if (!tbody) return;
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/tricycle-runs`, {
+                    headers: getAdminAuthHeaders()
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+                const runs = Array.isArray(data.runs) ? data.runs : [];
+                const badge = document.getElementById('tricyclePendingBadge');
+                if (badge) badge.innerText = `طلبات قيد التوصيل: ${data.pendingOrdersCount || 0}`;
+
+                if (!runs.length) {
+                    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--slate-400);">لا توجد يوميات مسجلة بعد — افتح يومية جديدة لبدء التوزيع</td></tr>';
+                    return;
+                }
+
+                tbody.innerHTML = runs.map(r => {
+                    const isOpen = r.status === 'جاري التوزيع';
+                    const statusStyle = isOpen
+                        ? 'background:#dcfce7; color:#15803d;'
+                        : 'background:#e2e8f0; color:#475569;';
+                    return `
+                        <tr>
+                            <td>#${r.id}</td>
+                            <td>${escapeHtml(r.run_date || '')}</td>
+                            <td><strong>${escapeHtml(r.driver_name)}</strong><br><small style="color:var(--slate-500);">${escapeHtml(r.vehicle_name || 'تروسيكل 1')}</small></td>
+                            <td>${escapeHtml(r.zone_name || '')}</td>
+                            <td>${Number(r.total_orders || 0)}</td>
+                            <td>${Number(r.total_cash_expected || 0).toLocaleString('ar-EG')} ج.م</td>
+                            <td style="font-weight:800; color:var(--brand-green-dark);">${Number(r.total_cash_collected || 0).toLocaleString('ar-EG')} ج.م</td>
+                            <td><span style="padding:3px 8px; border-radius:999px; font-size:0.75rem; font-weight:800; ${statusStyle}">${escapeHtml(r.status)}</span></td>
+                            <td style="white-space:nowrap;">
+                                <button type="button" class="btn-icon" title="تقرير نهاية اليوم" onclick="viewTricycleRunReport(${r.id})"><i class="fa-solid fa-file-invoice-dollar"></i></button>
+                                ${isOpen ? `<button type="button" class="btn-icon" style="color:#dc2626;" title="تقفيل اليومية" onclick="closeTricycleRun(${r.id})"><i class="fa-solid fa-lock"></i></button>` : ''}
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (_) {}
+        }
+
+        async function openNewTricycleRun() {
+            const driver_name = (document.getElementById('runDriverName')?.value || '').trim();
+            const vehicle_name = (document.getElementById('runVehicleName')?.value || 'تروسيكل 1').trim();
+            const zone_name = (document.getElementById('runZoneName')?.value || '').trim();
+            if (!driver_name || !zone_name) {
+                alert('يرجى إدخال اسم السائق وخط السير/المنطقة أولاً');
+                return;
+            }
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/tricycle-runs/open`, {
+                    method: 'POST',
+                    headers: getAdminAuthHeaders(),
+                    body: JSON.stringify({ driver_name, vehicle_name, zone_name })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert('❌ ' + (data.error || 'تعذر فتح اليومية'));
+                    return;
+                }
+                document.getElementById('runDriverName').value = '';
+                document.getElementById('runZoneName').value = '';
+                alert('✅ ' + data.message);
+                loadTricycleRuns();
+            } catch (_) {
+                alert('تعذر الاتصال بالسيرفر');
+            }
+        }
+
+        async function viewTricycleRunReport(runId) {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/tricycle-runs/${runId}/report`, {
+                    headers: getAdminAuthHeaders()
+                });
+                const data = await res.json();
+                if (!res.ok || !data.report) {
+                    alert('❌ ' + (data.error || 'تعذر تحميل التقرير'));
+                    return;
+                }
+                const rep = data.report;
+                const pb = rep.paymentBreakdown || {};
+                const lines = [
+                    `📊 تقرير نهاية يومية التروسيكل #${rep.run.id}`,
+                    `السائق: ${rep.run.driver_name} (${rep.run.vehicle_name || 'تروسيكل 1'})`,
+                    `خط السير: ${rep.run.zone_name}`,
+                    `الحالة: ${rep.run.status}`,
+                    `--------------------------`,
+                    `طلبات مسلّمة: ${rep.deliveredOrdersCount} (كامل: ${rep.fullDeliveredCount} | مرتجع جزئي: ${rep.partialReturnCount})`,
+                    `طلبات ما زالت قيد التوصيل: ${rep.pendingOrdersCount}`,
+                    `--------------------------`,
+                    `كاش متوقع: ${Number(rep.totalCashExpected).toLocaleString('ar-EG')} ج.م`,
+                    `كاش محصل: ${Number(rep.totalCashCollected).toLocaleString('ar-EG')} ج.م`,
+                    `الفرق: ${Number(rep.cashVariance).toLocaleString('ar-EG')} ج.م`,
+                    `--------------------------`,
+                    `تفصيل الدفع: كاش (${pb.cashCount || 0}: ${pb.cashTotal || 0} ج.م) | محفظة (${pb.walletCount || 0}: ${pb.walletTotal || 0} ج.م) | آجل (${pb.creditCount || 0}: ${pb.creditTotal || 0} ج.م)`,
+                    `المرتجعات: ${rep.totalReturnsCount} حركة بإجمالي ${Number(rep.totalReturnsAmount).toLocaleString('ar-EG')} ج.م`
+                ];
+                alert(lines.join('\n'));
+            } catch (_) {
+                alert('تعذر الاتصال بالسيرفر');
+            }
+        }
+
+        async function closeTricycleRun(runId) {
+            if (!confirm(`هل تريد تقفيل يومية التروسيكل رقم #${runId}؟`)) return;
+            try {
+                let res = await fetch(`${API_BASE}/api/admin/tricycle-runs/${runId}/close`, {
+                    method: 'POST',
+                    headers: getAdminAuthHeaders(),
+                    body: JSON.stringify({ confirm_close_with_pending: false })
+                });
+                let data = await res.json();
+                if (res.status === 409 && data.requiresConfirmation) {
+                    const force = confirm(`⚠️ ${data.error}\n\nهل أنت متأكد من تقفيل اليومية رغم وجود (${data.pendingOrdersCount}) طلبية قيد التوصيل؟`);
+                    if (!force) return;
+                    res = await fetch(`${API_BASE}/api/admin/tricycle-runs/${runId}/close`, {
+                        method: 'POST',
+                        headers: getAdminAuthHeaders(),
+                        body: JSON.stringify({ confirm_close_with_pending: true, closing_notes: 'تقفيل مع وجود طلبات قيد التوصيل بتأكيد المدير' })
+                    });
+                    data = await res.json();
+                }
+                if (!res.ok) {
+                    alert('❌ ' + (data.error || 'تعذر تقفيل اليومية'));
+                    return;
+                }
+                alert('✅ ' + data.message);
+                loadTricycleRuns();
+                viewTricycleRunReport(runId);
+            } catch (_) {
+                alert('تعذر الاتصال بالسيرفر');
+            }
         }
 
         // بدء النظام والتحديث التلقائي كل 6 ثوانٍ

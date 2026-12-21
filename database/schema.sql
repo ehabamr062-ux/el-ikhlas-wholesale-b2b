@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS orders (
     net_profit REAL DEFAULT 0.0,             -- صافي ربح الفاتورة المحقق للمخزن
     returned_amount REAL DEFAULT 0.0,        -- إجمالي المرتجعات المخصومة على باب المحل
     driver_id INTEGER DEFAULT 1,             -- معرف سائق التروسيكل
+    tricycle_run_id INTEGER REFERENCES tricycle_runs(id), -- معرف يومية التوزيع
     status TEXT DEFAULT 'قيد التجهيز',       -- قيد التجهيز، خرج للتوصيل بالتروسيكل، تم التسليم بالكامل، تم التسليم مع مرتجع جزئي، ملغي
     payment_method TEXT DEFAULT 'كاش عند الاستلام',
     delivery_slot TEXT,                      -- الفترة المسائية، الفترة الصباحية
@@ -116,7 +117,10 @@ CREATE TABLE IF NOT EXISTS tricycle_runs (
     current_lat REAL DEFAULT 30.2241,        -- إحداثيات GPS المباشرة (كفر حمزة)
     current_lng REAL DEFAULT 31.3642,
     last_gps_update DATETIME,
-    status TEXT DEFAULT 'جاري التوزيع'       -- جاري التوزيع، تم تقفيل اليومية
+    status TEXT DEFAULT 'جاري التوزيع',      -- جاري التوزيع، تم تقفيل اليومية
+    opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    closed_at DATETIME,
+    closing_notes TEXT
 );
 
 -- 9. جدول كوبونات الخصم المدارة من السيرفر
