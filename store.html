@@ -877,7 +877,7 @@
                 ctrl = `<button class="add-btn" onclick="changeQty(${p.id}, 1)"><i class="fa-solid fa-cart-plus"></i> أضف للطلبية</button>`;
             }
             const imgHtml = p.image_url
-                ? `<div class="prod-img-wrap"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
+                ? `<div class="prod-img-wrap" onclick="zoomProductImage(this.querySelector('img').src, this.closest('.card').querySelector('.prod-name').textContent)" style="cursor:zoom-in;"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
                 : `<div class="prod-img-wrap"><i class="fa-solid fa-box-open prod-img-placeholder"></i></div>`;
             const badgeHtml = (isHorizontal && Number(p.sold_cartons || 0) > 0)
                 ? `<span class="bestseller-badge"><i class="fa-solid fa-fire"></i> الأكثر مبيعاً</span>`
@@ -919,6 +919,17 @@
             }).join('');
         }
 
+        function normalizeArabic(str) {
+            return String(str || '').toLowerCase()
+                .replace(/[\u064B-\u0652\u0640]/g, '')
+                .replace(/[إأآا]/g, 'ا')
+                .replace(/ة/g, 'ه')
+                .replace(/ى/g, 'ي')
+                .replace(/ؤ/g, 'و')
+                .replace(/ئ/g, 'ي')
+                .trim();
+        }
+
         function renderProducts() {
             const q = document.getElementById('searchInput').value.trim().toLowerCase();
             const isSearching = q.length > 0;
@@ -934,11 +945,27 @@
             if (bestSec) bestSec.style.display = (!isSearching && (bestSellers.length > 0 || allProducts.length > 0)) ? 'block' : 'none';
             if (!isSearching) renderBestSellers();
 
+            const qTokens = normalizeArabic(q).split(/\s+/).filter(Boolean);
             const list = (allProducts || []).filter(p => {
                 const catOk = activeCategory === 'all' || String(p.category_id) === String(activeCategory);
-                const qOk = !q || (p.name || '').toLowerCase().includes(q) || (p.brand || '').toLowerCase().includes(q) || (p.category_name || '').toLowerCase().includes(q);
-                return catOk && qOk;
+                if (!catOk) return false;
+                if (!qTokens.length) return true;
+                const hay = normalizeArabic([p.name, p.brand, p.category_name, p.unit_description].filter(Boolean).join(' '));
+                return qTokens.every(t => hay.includes(t));
             });
+            if (qTokens.length) {
+                const score = p => {
+                    const name = normalizeArabic(p.name || '');
+                    let sc = 0;
+                    qTokens.forEach(t => {
+                        if (name.startsWith(t)) sc += 3;
+                        else if (name.includes(t)) sc += 2;
+                        else sc += 1;
+                    });
+                    return sc;
+                };
+                list.sort((a, b) => score(b) - score(a));
+            }
 
             const metaEl = document.getElementById('searchMeta');
             const metaText = document.getElementById('searchMetaText');
@@ -1991,5 +2018,19 @@
             }, 45000);
         });
     </script>
+
+        <div id="imgZoomOverlay" onclick="this.style.display='none'" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.88); z-index:9999; align-items:center; justify-content:center; flex-direction:column; padding:20px;">
+            <img id="imgZoomImg" src="" alt="" style="max-width:100%; max-height:78vh; object-fit:contain; border-radius:14px; background:#fff;">
+            <div id="imgZoomName" style="color:#fff; font-weight:900; margin-top:14px; font-size:1.05rem; text-align:center;"></div>
+            <div style="color:#cbd5e1; font-size:.8rem; margin-top:6px;">اضغط في أي مكان للإغلاق</div>
+        </div>
+        <script>
+        function zoomProductImage(src, name) {
+            const ov = document.getElementById('imgZoomOverlay');
+            document.getElementById('imgZoomImg').src = src;
+            document.getElementById('imgZoomName').textContent = name || '';
+            ov.style.display = 'flex';
+        }
+        </script>
 </body>
 </html>
