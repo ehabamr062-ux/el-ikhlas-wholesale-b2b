@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS stores (
     achieved_target_cartons INTEGER DEFAULT 0,-- الكراتين المنجزة فعلياً
     target_bonus_description TEXT DEFAULT '',
     is_verified INTEGER DEFAULT 1,
+    pin_hash TEXT DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

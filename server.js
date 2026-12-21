@@ -393,6 +393,7 @@ function initDatabase() {
             "ALTER TABLE stores ADD COLUMN monthly_target_cartons INTEGER DEFAULT 0",
             "ALTER TABLE stores ADD COLUMN achieved_target_cartons INTEGER DEFAULT 0",
             "ALTER TABLE stores ADD COLUMN target_bonus_description TEXT DEFAULT ''",
+            "ALTER TABLE stores ADD COLUMN pin_hash TEXT DEFAULT ''",
             // Product cost migration
             "ALTER TABLE products ADD COLUMN cost_price REAL DEFAULT 0.0",
             // Orders financial & returns migrations
@@ -1114,8 +1115,33 @@ app.post('/api/customer/auth/verify-otp', async (req, res) => {
     }
 });
 
-// 0.2.0 First-time Merchant Registration (no WhatsApp OTP required; cash-only until verified/activated by admin)
+// 0.2.0 First-time Merchant Registration & Returning Merchant PIN Login (no WhatsApp OTP required; cash-only until verified/activated by admin)
 const registerAttemptsByIp = new Map();
+const pinLoginAttemptsByIp = new Map();
+const pinLoginAttemptsByPhone = new Map();
+
+function hashCustomerPin(pin) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(String(pin), salt, 32).toString('hex');
+    return `scrypt:${salt}:${derived}`;
+}
+
+function verifyCustomerPin(pin, storedHash) {
+    if (!storedHash || typeof storedHash !== 'string' || !storedHash.startsWith('scrypt:')) return false;
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    const derivedHex = crypto.scryptSync(String(pin), salt, 32).toString('hex');
+    return safeEqual(derivedHex, expectedHex);
+}
+
+function isCustomerOtpVerified(customerPayload) {
+    if (!customerPayload) return false;
+    if (customerPayload.verified === true) return true;
+    // التوكنات القديمة الصادرة قبل فصل authLevel كانت تُصدر حصراً بعد التحقق من كود واتساب OTP
+    if (customerPayload.verified === undefined && !customerPayload.authLevel) return true;
+    return false;
+}
 
 app.post('/api/customer/register', async (req, res) => {
     const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
@@ -1131,6 +1157,7 @@ app.post('/api/customer/register', async (req, res) => {
     const phone = normalizePhone((req.body && req.body.phone) || '');
     const zoneId = Math.max(1, parseInt((req.body && (req.body.zone_id || req.body.zoneId)) || 1, 10) || 1);
     const addressDetails = sanitizeText((req.body && (req.body.address_details || req.body.address)) || '', 200);
+    const rawPin = String((req.body && req.body.pin) || '').trim();
 
     if (!storeName || storeName.length < 2) {
         return res.status(400).json({ success: false, error: 'يرجى إدخال اسم المحل (حرفين على الأقل)' });
@@ -1141,18 +1168,23 @@ app.post('/api/customer/register', async (req, res) => {
     if (!addressDetails || addressDetails.length < 2) {
         return res.status(400).json({ success: false, error: 'يرجى إدخال العنوان التفصيلي' });
     }
+    if (!/^\d{4,6}$/.test(rawPin)) {
+        return res.status(400).json({ success: false, error: 'يرجى اختيار رمز دخول سري (PIN) مكون من 4 إلى 6 أرقام' });
+    }
+
+    const pinHash = hashCustomerPin(rawPin);
 
     try {
         const store = await runInTransaction(async () => {
             const existing = await dbGetAsync("SELECT id FROM stores WHERE phone = ?", [phone]);
             if (existing) {
-                throw new HttpError(409, 'رقم الموبايل مسجل بالفعل. لا يمكن تكرار التسجيل بنفس الرقم.');
+                throw new HttpError(409, 'رقم الموبايل مسجل بالفعل. يمكنك تسجيل الدخول برقم الموبايل ورمز PIN الخاص بك.');
             }
             const ins = await dbRunAsync(
                 `INSERT INTO stores
-                 (store_name, owner_name, phone, zone_id, address_details, credit_limit, wallet_balance, current_debt, monthly_target_cartons, achieved_target_cartons, target_bonus_description)
-                 VALUES (?, ?, ?, ?, ?, 0.0, 0.0, 0.0, 0, 0, '')`,
-                [storeName, storeName, phone, zoneId, addressDetails]
+                 (store_name, owner_name, phone, zone_id, address_details, credit_limit, wallet_balance, current_debt, monthly_target_cartons, achieved_target_cartons, target_bonus_description, pin_hash)
+                 VALUES (?, ?, ?, ?, ?, 0.0, 0.0, 0.0, 0, 0, '', ?)`,
+                [storeName, storeName, phone, zoneId, addressDetails, pinHash]
             );
             return dbGetAsync(
                 "SELECT id, store_name, owner_name, phone, zone_id, address_details FROM stores WHERE id = ?",
@@ -1163,7 +1195,7 @@ app.post('/api/customer/register', async (req, res) => {
         const token = createSignedToken({
             sub: `store:${store.id}`,
             role: 'customer',
-            authLevel: 'registered',
+            authLevel: 'pin',
             verified: false,
             storeId: store.id,
             phone: store.phone,
@@ -1173,7 +1205,7 @@ app.post('/api/customer/register', async (req, res) => {
         return res.status(201).json({
             success: true,
             token,
-            authLevel: 'registered',
+            authLevel: 'pin',
             verified: false,
             customer: {
                 id: store.id,
@@ -1198,14 +1230,92 @@ app.post('/api/customer/register', async (req, res) => {
     }
 });
 
+app.post('/api/customer/login', async (req, res) => {
+    const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const ipLimit = checkRateBucket(pinLoginAttemptsByIp, ip, 15, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم تجاوز الحد المسموح لمحاولات الدخول. يرجى الانتظار ${ipLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    const phone = normalizePhone((req.body && req.body.phone) || '');
+    const rawPin = String((req.body && req.body.pin) || '').trim();
+    if (!phone || phone.length < 10 || phone.length > 15 || !/^\d{4,6}$/.test(rawPin)) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال رقم موبايل صحيح ورمز PIN من 4 إلى 6 أرقام' });
+    }
+
+    const phoneLimit = checkRateBucket(pinLoginAttemptsByPhone, phone, 5, 10 * 60 * 1000);
+    if (!phoneLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم إيقاف المحاولات مؤقتاً لهذا الرقم لحماية الحساب. يرجى الانتظار ${phoneLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    try {
+        const store = await dbGetAsync(
+            "SELECT id, store_name, owner_name, phone, zone_id, address_details, pin_hash FROM stores WHERE phone = ?",
+            [phone]
+        );
+        if (!store) {
+            return res.status(401).json({ success: false, error: 'رقم الموبايل غير مسجل أو رمز PIN غير صحيح' });
+        }
+        if (!store.pin_hash) {
+            return res.status(403).json({
+                success: false,
+                noPin: true,
+                error: 'هذا الحساب مسجل بدون رمز PIN بعد. يرجى التواصل مع الإدارة لتعيين رمز PIN أو الدخول بكود واتساب عند تفعيله.'
+            });
+        }
+        if (!verifyCustomerPin(rawPin, store.pin_hash)) {
+            return res.status(401).json({ success: false, error: 'رقم الموبايل غير مسجل أو رمز PIN غير صحيح' });
+        }
+
+        // تصفير عداد المحاولات للرقم بعد نجاح الدخول
+        pinLoginAttemptsByPhone.delete(phone);
+
+        const token = createSignedToken({
+            sub: `store:${store.id}`,
+            role: 'customer',
+            authLevel: 'pin',
+            verified: false,
+            storeId: store.id,
+            phone: store.phone,
+            storeName: store.store_name
+        }, CUSTOMER_TOKEN_TTL_MS);
+
+        return res.json({
+            success: true,
+            token,
+            authLevel: 'pin',
+            verified: false,
+            customer: {
+                id: store.id,
+                phone: store.phone,
+                store_name: store.store_name,
+                owner_name: store.owner_name,
+                zone_id: store.zone_id,
+                address_details: store.address_details || ''
+            },
+            message: 'تم تسجيل الدخول بنجاح!'
+        });
+    } catch (err) {
+        console.error('[Customer PIN Login Error]', err.message);
+        return res.status(500).json({ success: false, error: 'تعذر تسجيل الدخول حالياً' });
+    }
+});
+
 app.post('/api/customer/auth/verify', (req, res) => {
     const token = (req.body && req.body.token) || extractBearerToken(req);
     const payload = verifySignedToken(token);
     if (payload && payload.role === 'customer' && payload.storeId) {
+        const verified = isCustomerOtpVerified(payload);
         return res.json({
             valid: true,
-            authLevel: payload.authLevel || (payload.verified ? 'otp' : 'registered'),
-            verified: Boolean(payload.verified),
+            authLevel: payload.authLevel || (verified ? 'otp' : 'pin'),
+            verified,
             customer: {
                 id: payload.storeId,
                 phone: payload.phone,
@@ -1527,10 +1637,10 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
     const isCredit = safeMethod === 'آجل' || (safeNotes && safeNotes.includes('طريقة الدفع: آجل'));
     const isWallet = safeMethod === 'محفظة' || (safeNotes && safeNotes.includes('طريقة الدفع: محفظة'));
 
-    // حماية المحفظة والآجل: التاجر المسجل بدون توثيق واتساب يطلب كاش فقط
-    if (req.customer && (isCredit || isWallet) && req.customer.verified !== true) {
+    // حماية المحفظة والآجل: التاجر المسجل بدون توثيق واتساب يطلب كاش فقط (مع الحفاظ على التوكنات القديمة الصادرة من OTP)
+    if (req.customer && (isCredit || isWallet) && !isCustomerOtpVerified(req.customer)) {
         return res.status(403).json({
-            error: 'الدفع بالمحفظة أو الآجل يتطلب توثيق الحساب وتفعيله من الإدارة أولاً. يمكنك إتمام الطلب كاش عند الاستلام الآن.'
+            error: 'الدفع بالمحفظة أو الآجل يتطلب توثيق الحساب بكود واتساب وتفعيله من الإدارة أولاً. يمكنك إتمام الطلب كاش عند الاستلام الآن.'
         });
     }
 
@@ -1564,14 +1674,17 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             const prodMap = {};
             prodRows.forEach(p => { prodMap[p.id] = p; });
 
-            // تجميع الكميات لو نفس الصنف اتبعت أكتر من مرة
+            // تجميع الكميات لو نفس الصنف اتبعت أكتر من مرة (بدون قص صامت للكمية)
             const qtyByProduct = new Map();
             for (const it of items) {
                 const pid = parseInt(it.id, 10);
-                if (!prodMap[pid]) continue;
-                const rawQty = parseInt(it.quantity, 10);
-                const addQty = (!isNaN(rawQty) && rawQty > 0) ? rawQty : 1;
-                qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + addQty);
+                const prod = prodMap[pid];
+                if (!prod) continue;
+                const rawQty = Number(it.quantity);
+                if (!Number.isInteger(rawQty) || rawQty < 1) {
+                    throw new HttpError(400, `عفواً، الكمية المطلوبة من "${prod.name}" غير صالحة (يجب أن تكون رقم صحيح لا يقل عن 1 كرتونة).`);
+                }
+                qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + rawQty);
             }
 
             let itemsSubtotal = 0;
@@ -1583,7 +1696,10 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 const prod = prodMap[pid];
                 if (!prod) continue;
 
-                const itQty = Math.max(1, Math.min(500, requestedQty));
+                if (requestedQty > 500) {
+                    throw new HttpError(400, `عفواً، الحد الأقصى المسموح به للطلب في الفاتورة الواحدة من "${prod.name}" هو 500 كرتونة (الكمية المطلوبة: ${requestedQty}).`);
+                }
+                const itQty = requestedQty;
                 const availableStock = Math.max(0, parseInt(prod.stock_cartons, 10) || 0);
                 if (availableStock <= 0) {
                     throw new HttpError(400, `عفواً، الصنف "${prod.name}" غير متوفر بالمخزون حالياً (المتاح: 0 كرتونة).`);
@@ -1983,7 +2099,7 @@ app.get('/api/customer/orders', requireCustomerAuth, (req, res) => {
 
 // 14.2 سجل حركات المحفظة (محمي بتوكن التاجر الموثق أو الإدارة)
 app.get('/api/customer/wallet/transactions', requireCustomerAuth, (req, res) => {
-    if (req.customer && req.customer.verified !== true) {
+    if (req.customer && !isCustomerOtpVerified(req.customer)) {
         return res.status(403).json({ error: 'عرض حركات المحفظة يتطلب توثيق الحساب بكود واتساب وتفعيله من الإدارة' });
     }
     const requestedPhone = normalizePhone(req.query.phone || '');
@@ -2210,7 +2326,12 @@ app.put('/api/admin/customers/:id/credit', requireAdminAuth, (req, res) => {
 app.get('/api/admin/customers', requireAdminAuth, (req, res) => {
     db.all("SELECT s.*, z.name as zone_name FROM stores s LEFT JOIN zones z ON s.zone_id = z.id ORDER BY s.id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
-        res.json(rows || []);
+        const safeRows = (rows || []).map(r => {
+            const copy = Object.assign({}, r, { has_pin: Boolean(r.pin_hash) });
+            delete copy.pin_hash;
+            return copy;
+        });
+        res.json(safeRows);
     });
 });
 

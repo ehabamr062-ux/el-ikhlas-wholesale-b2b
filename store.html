@@ -451,33 +451,58 @@
 
     <div id="storeToast" class="store-toast"></div>
 
-    <!-- نافذة تسجيل التاجر الجديد لأول مرة -->
+    <!-- نافذة تسجيل التاجر الجديد أو الدخول برقم الموبايل ورمز PIN -->
     <div id="merchantRegisterModal" class="modal-backdrop">
         <div class="modal-sheet">
             <div class="sheet-head">
-                <h3 style="font-weight:900;">🏪 تسجيل بيانات المحل</h3>
-                <button class="close-btn" onclick="closeMerchantRegister()" title="تصفح فقط">&times;</button>
+                <h3 id="merchantModalTitle" style="font-weight:900;">🏪 حساب التاجر</h3>
+                <button class="close-btn" onclick="dismissMerchantRegister()" title="تصفح فقط">&times;</button>
             </div>
-            <p style="font-size:0.84rem; color:#475569; margin-bottom:10px;">أهلاً بك! سجّل بيانات محلك مرة واحدة لتتصفح وتطلب <b>كاش عند الاستلام</b> فوراً. المحفظة والآجل يحتاجان تفعيل من الإدارة وتوثيق لاحقاً.</p>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; background:#f1f5f9; padding:4px; border-radius:12px; margin-bottom:10px;">
+                <button id="tabRegNew" type="button" onclick="switchMerchantAuthTab('register')" style="padding:8px; border:none; border-radius:9px; background:var(--brand); color:#fff; font-weight:800; font-size:0.84rem; cursor:pointer;">تسجيل محل جديد</button>
+                <button id="tabRegLogin" type="button" onclick="switchMerchantAuthTab('login')" style="padding:8px; border:none; border-radius:9px; background:transparent; color:#334155; font-weight:800; font-size:0.84rem; cursor:pointer;">مسجل مسبقاً (دخول)</button>
+            </div>
             <div id="regMsg" style="display:none; padding:8px 10px; border-radius:10px; font-size:0.82rem; font-weight:700; margin-bottom:10px;"></div>
-            <div class="form-group">
-                <label>اسم المحل / السوبرماركت *</label>
-                <input id="regStoreName" class="form-control" type="text" placeholder="مثال: سوبرماركت البركة">
+
+            <div id="merchantRegPanel">
+                <p style="font-size:0.82rem; color:#475569; margin-bottom:8px;">سجّل بيانات محلك مرة واحدة لتطلب <b>كاش عند الاستلام</b> فوراً. المحفظة والآجل يحتاجان تفعيل من الإدارة وتوثيق لاحقاً.</p>
+                <div class="form-group">
+                    <label>اسم المحل / السوبرماركت *</label>
+                    <input id="regStoreName" class="form-control" type="text" placeholder="مثال: سوبرماركت البركة">
+                </div>
+                <div class="form-group">
+                    <label>رقم الموبايل *</label>
+                    <input id="regPhone" class="form-control" type="tel" placeholder="01xxxxxxxxx">
+                </div>
+                <div class="form-group">
+                    <label>المنطقة / خط السير *</label>
+                    <select id="regZoneSelect" class="form-control"></select>
+                </div>
+                <div class="form-group">
+                    <label>العنوان التفصيلي *</label>
+                    <input id="regAddress" class="form-control" type="text" placeholder="الشارع / علامة مميزة">
+                </div>
+                <div class="form-group">
+                    <label>رمز دخول سري PIN (4 إلى 6 أرقام) *</label>
+                    <input id="regPin" class="form-control" type="password" inputmode="numeric" maxlength="6" placeholder="مثال: 2580">
+                </div>
+                <button id="registerMerchantBtn" class="submit-btn" onclick="submitMerchantRegistration()">تسجيل والبدء في التسوق</button>
             </div>
-            <div class="form-group">
-                <label>رقم الموبايل *</label>
-                <input id="regPhone" class="form-control" type="tel" placeholder="01xxxxxxxxx">
+
+            <div id="merchantLoginPanel" style="display:none;">
+                <p style="font-size:0.82rem; color:#475569; margin-bottom:8px;">أدخل رقم الموبايل ورمز PIN الذي اخترته عند التسجيل.</p>
+                <div class="form-group">
+                    <label>رقم الموبايل *</label>
+                    <input id="loginPhone" class="form-control" type="tel" placeholder="01xxxxxxxxx">
+                </div>
+                <div class="form-group">
+                    <label>رمز الدخول السري (PIN) *</label>
+                    <input id="loginPin" class="form-control" type="password" inputmode="numeric" maxlength="6" placeholder="4 إلى 6 أرقام">
+                </div>
+                <button id="loginMerchantBtn" class="submit-btn" onclick="submitMerchantPinLogin()">دخول للمتجر</button>
             </div>
-            <div class="form-group">
-                <label>المنطقة / خط السير *</label>
-                <select id="regZoneSelect" class="form-control"></select>
-            </div>
-            <div class="form-group">
-                <label>العنوان التفصيلي *</label>
-                <input id="regAddress" class="form-control" type="text" placeholder="الشارع / علامة مميزة">
-            </div>
-            <button id="registerMerchantBtn" class="submit-btn" onclick="submitMerchantRegistration()">تسجيل والبدء في التسوق</button>
-            <button type="button" onclick="closeMerchantRegister()" style="width:100%; margin-top:8px; padding:9px; border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#475569; font-weight:800; cursor:pointer;">تصفح المتجر أولاً</button>
+
+            <button type="button" onclick="dismissMerchantRegister()" style="width:100%; margin-top:8px; padding:9px; border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#475569; font-weight:800; cursor:pointer;">تصفح المتجر أولاً</button>
         </div>
     </div>
 
@@ -556,17 +581,24 @@
             if (tab === 'Profile') loadCustomerProfile();
         }
 
+        const MAX_QTY_PER_ITEM = 500;
+
+        function getMaxAllowedQty(prod) {
+            const stock = Math.max(0, parseInt(prod && prod.stock_cartons, 10) || 0);
+            return Math.min(stock, MAX_QTY_PER_ITEM);
+        }
+
         function clampCartToStock() {
             let changed = false;
             Object.keys(cart).forEach(pidStr => {
                 const prod = allProducts.find(p => String(p.id) === String(pidStr));
                 if (!prod) return;
-                const stock = Math.max(0, parseInt(prod.stock_cartons, 10) || 0);
-                if (stock <= 0) {
+                const maxAllowed = getMaxAllowedQty(prod);
+                if (maxAllowed <= 0) {
                     delete cart[pidStr];
                     changed = true;
-                } else if (cart[pidStr].quantity > stock) {
-                    cart[pidStr].quantity = stock;
+                } else if (cart[pidStr].quantity > maxAllowed) {
+                    cart[pidStr].quantity = maxAllowed;
                     changed = true;
                 }
             });
@@ -686,7 +718,27 @@
                 if (saved.zoneId && zSel) zSel.value = String(saved.zoneId);
                 if (saved.address) document.getElementById('storeAddress').value = saved.address;
 
-                if (!getCustomerToken()) {
+                const token = getCustomerToken();
+                if (token) {
+                    try {
+                        const vr = await fetch('/api/customer/auth/verify', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token })
+                        });
+                        if (vr.ok) {
+                            const vData = await vr.json();
+                            if (vData.valid && vData.authLevel) {
+                                localStorage.setItem('ikhlas_customer_auth_level', vData.authLevel);
+                            }
+                        } else if (vr.status === 401) {
+                            localStorage.removeItem('ikhlas_customer_token');
+                            localStorage.removeItem('ikhlas_customer_auth_level');
+                        }
+                    } catch (_) {}
+                }
+
+                if (!getCustomerToken() && !sessionStorage.getItem('ikhlas_reg_dismissed')) {
                     openMerchantRegister();
                 }
             } catch (e) {
@@ -732,7 +784,8 @@
 
         function buildProductCardHtml(p, isHorizontal) {
             const stock = Math.max(0, parseInt(p.stock_cartons, 10) || 0);
-            const qty = cart[p.id] ? Math.min(stock, cart[p.id].quantity) : 0;
+            const maxAllowed = getMaxAllowedQty(p);
+            const qty = cart[p.id] ? Math.min(maxAllowed, cart[p.id].quantity) : 0;
             const price = Number(p.wholesale_price || 0);
             const pieces = Number(p.pieces_per_carton || 0);
             const unitPrice = pieces > 0 ? (price / pieces) : null;
@@ -751,13 +804,13 @@
             if (stock <= 0) {
                 ctrl = `<button class="add-btn" disabled>نفذت الكمية</button>`;
             } else if (qty > 0) {
-                const atMax = qty >= stock;
+                const atMax = qty >= maxAllowed;
                 ctrl = `<div class="qty-ctrl">
                     <button class="qty-btn" onclick="changeQty(${p.id}, -1)">-</button>
                     <span class="qty-val">${qty}</span>
-                    <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى للمخزون"' : ''} onclick="changeQty(${p.id}, 1)">+</button>
+                    <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى المسموح"' : ''} onclick="changeQty(${p.id}, 1)">+</button>
                    </div>
-                   ${atMax ? `<div style="font-size:0.68rem; color:#b45309; font-weight:800; text-align:center; margin-top:3px;">الحد الأقصى (${stock})</div>` : ''}`;
+                   ${atMax ? `<div style="font-size:0.68rem; color:#b45309; font-weight:800; text-align:center; margin-top:3px;">الحد الأقصى (${maxAllowed})</div>` : ''}`;
             } else {
                 ctrl = `<button class="add-btn" onclick="changeQty(${p.id}, 1)"><i class="fa-solid fa-cart-plus"></i> أضف للطلبية</button>`;
             }
@@ -856,16 +909,20 @@
             const prod = allProducts.find(p => p.id === pid);
             if (!prod) return;
             const stock = Math.max(0, parseInt(prod.stock_cartons, 10) || 0);
+            const maxAllowed = getMaxAllowedQty(prod);
             const cur = cart[pid] ? cart[pid].quantity : 0;
             if (delta > 0 && stock <= 0) {
                 showStoreToast(`عفواً، الصنف "${prod.name}" غير متوفر بالمخزون حالياً`, 'error');
                 return;
             }
-            if (delta > 0 && cur >= stock) {
-                showStoreToast(`الحد الأقصى المتاح بالمخزون من "${prod.name}" هو ${stock} كرتونة فقط`, 'error');
+            if (delta > 0 && cur >= maxAllowed) {
+                const msg = stock <= MAX_QTY_PER_ITEM
+                    ? `الحد الأقصى المتاح بالمخزون من "${prod.name}" هو ${stock} كرتونة فقط`
+                    : `الحد الأقصى للطلب في الفاتورة الواحدة من "${prod.name}" هو ${MAX_QTY_PER_ITEM} كرتونة فقط`;
+                showStoreToast(msg, 'error');
                 return;
             }
-            const next = Math.max(0, Math.min(stock, cur + delta));
+            const next = Math.max(0, Math.min(maxAllowed, cur + delta));
             if (next === 0) delete cart[pid];
             else cart[pid] = { id: prod.id, name: prod.name, price: Number(prod.wholesale_price || 0), quantity: next };
             localStorage.setItem('ikhlas_saved_cart', JSON.stringify(cart));
@@ -900,19 +957,19 @@
             }
             document.getElementById('cartItemsList').innerHTML = items.map(it => {
                 const prod = allProducts.find(p => p.id === it.id);
-                const stock = prod ? Math.max(0, parseInt(prod.stock_cartons, 10) || 0) : it.quantity;
-                const atMax = it.quantity >= stock;
+                const maxAllowed = prod ? getMaxAllowedQty(prod) : it.quantity;
+                const atMax = it.quantity >= maxAllowed;
                 return `
                 <div class="cart-item">
                     <div>
                         <div style="font-weight:800;">${it.name}</div>
                         <div style="font-size:0.8rem;color:#64748b;">${it.quantity} × ${it.price} = ${(it.quantity * it.price).toLocaleString('ar-EG')} ج.م</div>
-                        ${atMax ? `<div style="font-size:0.7rem;color:#b45309;font-weight:800;">الحد الأقصى المتاح بالمخزون: ${stock}</div>` : ''}
+                        ${atMax ? `<div style="font-size:0.7rem;color:#b45309;font-weight:800;">الحد الأقصى المسموح: ${maxAllowed}</div>` : ''}
                     </div>
                     <div class="qty-ctrl" style="min-width:96px;">
                         <button class="qty-btn" onclick="changeQty(${it.id},-1);openCart();">-</button>
                         <span class="qty-val">${it.quantity}</span>
-                        <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى للمخزون"' : ''} onclick="changeQty(${it.id},1);openCart();">+</button>
+                        <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى المسموح"' : ''} onclick="changeQty(${it.id},1);openCart();">+</button>
                     </div>
                 </div>
             `;
@@ -999,15 +1056,38 @@
         }
 
         let _pendingRegCallback = null;
-        function openMerchantRegister(onSuccess) {
+
+        function switchMerchantAuthTab(tab) {
+            const isLogin = tab === 'login';
+            const regPanel = document.getElementById('merchantRegPanel');
+            const loginPanel = document.getElementById('merchantLoginPanel');
+            const tabNew = document.getElementById('tabRegNew');
+            const tabLogin = document.getElementById('tabRegLogin');
+            if (regPanel) regPanel.style.display = isLogin ? 'none' : 'block';
+            if (loginPanel) loginPanel.style.display = isLogin ? 'block' : 'none';
+            if (tabNew) {
+                tabNew.style.background = isLogin ? 'transparent' : 'var(--brand)';
+                tabNew.style.color = isLogin ? '#334155' : '#fff';
+            }
+            if (tabLogin) {
+                tabLogin.style.background = isLogin ? 'var(--brand)' : 'transparent';
+                tabLogin.style.color = isLogin ? '#fff' : '#334155';
+            }
+        }
+
+        function openMerchantRegister(onSuccess, initialTab) {
             _pendingRegCallback = typeof onSuccess === 'function' ? onSuccess : null;
             const saved = getSavedCustomerInfo();
             const msgEl = document.getElementById('regMsg');
             if (msgEl) msgEl.style.display = 'none';
             if (document.getElementById('regStoreName')) document.getElementById('regStoreName').value = saved.storeName || '';
             if (document.getElementById('regPhone')) document.getElementById('regPhone').value = saved.phone || '';
+            if (document.getElementById('loginPhone')) document.getElementById('loginPhone').value = saved.phone || '';
+            if (document.getElementById('regPin')) document.getElementById('regPin').value = '';
+            if (document.getElementById('loginPin')) document.getElementById('loginPin').value = '';
             if (document.getElementById('regZoneSelect') && saved.zoneId) document.getElementById('regZoneSelect').value = String(saved.zoneId);
             if (document.getElementById('regAddress')) document.getElementById('regAddress').value = saved.address || '';
+            switchMerchantAuthTab(initialTab === 'login' ? 'login' : 'register');
             document.getElementById('merchantRegisterModal').style.display = 'flex';
         }
 
@@ -1015,14 +1095,41 @@
             document.getElementById('merchantRegisterModal').style.display = 'none';
         }
 
+        function dismissMerchantRegister() {
+            sessionStorage.setItem('ikhlas_reg_dismissed', '1');
+            closeMerchantRegister();
+        }
+
+        function saveMerchantSession(data, fallbackInfo) {
+            const c = data.customer || {};
+            const level = data.authLevel || 'pin';
+            localStorage.setItem('ikhlas_customer_token', data.token);
+            localStorage.setItem('ikhlas_customer_auth_level', level);
+            sessionStorage.removeItem('ikhlas_reg_dismissed');
+            const info = {
+                storeName: c.store_name || (fallbackInfo && fallbackInfo.storeName) || '',
+                phone: c.phone || (fallbackInfo && fallbackInfo.phone) || '',
+                zoneId: c.zone_id || (fallbackInfo && fallbackInfo.zoneId) || '1',
+                address: c.address_details || (fallbackInfo && fallbackInfo.address) || '',
+                authLevel: level
+            };
+            localStorage.setItem('ikhlas_customer_info', JSON.stringify(info));
+            if (document.getElementById('storeName')) document.getElementById('storeName').value = info.storeName;
+            if (document.getElementById('storePhone')) document.getElementById('storePhone').value = info.phone;
+            if (document.getElementById('zoneSelect') && info.zoneId) document.getElementById('zoneSelect').value = String(info.zoneId);
+            if (document.getElementById('storeAddress')) document.getElementById('storeAddress').value = info.address;
+        }
+
         async function submitMerchantRegistration() {
             const storeName = document.getElementById('regStoreName').value.trim();
             const phone = document.getElementById('regPhone').value.trim();
             const zoneId = document.getElementById('regZoneSelect').value;
             const address = document.getElementById('regAddress').value.trim();
+            const pin = document.getElementById('regPin').value.trim();
             if (storeName.length < 2) { showRegMsg('يرجى إدخال اسم المحل', true); return; }
             if (phone.replace(/\D/g, '').length < 10) { showRegMsg('يرجى إدخال رقم موبايل صحيح', true); return; }
             if (address.length < 2) { showRegMsg('يرجى إدخال العنوان التفصيلي', true); return; }
+            if (!/^\d{4,6}$/.test(pin)) { showRegMsg('يرجى اختيار رمز دخول سري (PIN) من 4 إلى 6 أرقام', true); return; }
 
             const btn = document.getElementById('registerMerchantBtn');
             btn.disabled = true;
@@ -1035,27 +1142,20 @@
                         store_name: storeName,
                         phone,
                         zone_id: zoneId,
-                        address_details: address
+                        address_details: address,
+                        pin
                     })
                 });
                 const data = await res.json();
+                if (res.status === 409) {
+                    if (document.getElementById('loginPhone')) document.getElementById('loginPhone').value = phone;
+                    switchMerchantAuthTab('login');
+                    showRegMsg(data.error || 'رقم الموبايل مسجل بالفعل. سجّل دخولك برقم الموبايل ورمز PIN.', true);
+                    return;
+                }
                 if (!res.ok || !data.token) throw new Error(data.error || 'تعذر إتمام التسجيل');
 
-                localStorage.setItem('ikhlas_customer_token', data.token);
-                localStorage.setItem('ikhlas_customer_auth_level', data.authLevel || 'registered');
-                const c = data.customer || {};
-                localStorage.setItem('ikhlas_customer_info', JSON.stringify({
-                    storeName: c.store_name || storeName,
-                    phone: c.phone || phone,
-                    zoneId: c.zone_id || zoneId,
-                    address: c.address_details || address,
-                    authLevel: data.authLevel || 'registered'
-                }));
-                if (document.getElementById('storeName')) document.getElementById('storeName').value = c.store_name || storeName;
-                if (document.getElementById('storePhone')) document.getElementById('storePhone').value = c.phone || phone;
-                if (document.getElementById('zoneSelect')) document.getElementById('zoneSelect').value = String(c.zone_id || zoneId);
-                if (document.getElementById('storeAddress')) document.getElementById('storeAddress').value = c.address_details || address;
-
+                saveMerchantSession(data, { storeName, phone, zoneId, address });
                 closeMerchantRegister();
                 showStoreToast(data.message || 'تم تسجيل بيانات المحل بنجاح!', 'success');
                 const cb = _pendingRegCallback;
@@ -1066,6 +1166,38 @@
             } finally {
                 btn.disabled = false;
                 btn.textContent = 'تسجيل والبدء في التسوق';
+            }
+        }
+
+        async function submitMerchantPinLogin() {
+            const phone = document.getElementById('loginPhone').value.trim();
+            const pin = document.getElementById('loginPin').value.trim();
+            if (phone.replace(/\D/g, '').length < 10) { showRegMsg('يرجى إدخال رقم موبايل صحيح', true); return; }
+            if (!/^\d{4,6}$/.test(pin)) { showRegMsg('يرجى إدخال رمز PIN مكون من 4 إلى 6 أرقام', true); return; }
+
+            const btn = document.getElementById('loginMerchantBtn');
+            btn.disabled = true;
+            btn.textContent = 'جاري الدخول...';
+            try {
+                const res = await fetch('/api/customer/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ phone, pin })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.token) throw new Error(data.error || 'رقم الموبايل أو رمز PIN غير صحيح');
+
+                saveMerchantSession(data, { phone });
+                closeMerchantRegister();
+                showStoreToast(data.message || 'تم تسجيل الدخول بنجاح!', 'success');
+                const cb = _pendingRegCallback;
+                _pendingRegCallback = null;
+                if (cb) cb();
+            } catch (err) {
+                showRegMsg(err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'دخول للمتجر';
             }
         }
 
@@ -1313,10 +1445,10 @@
             ord.items.forEach(it => {
                 const prod = allProducts.find(p => p.id === it.product_id);
                 if (!prod) return;
-                const stock = Math.max(0, parseInt(prod.stock_cartons, 10) || 0);
-                if (stock <= 0) { capped++; return; }
+                const maxAllowed = getMaxAllowedQty(prod);
+                if (maxAllowed <= 0) { capped++; return; }
                 const reqQty = Math.max(1, Number(it.quantity || 1));
-                const finalQty = Math.min(stock, reqQty);
+                const finalQty = Math.min(maxAllowed, reqQty);
                 if (finalQty < reqQty) capped++;
                 cart[prod.id] = { id: prod.id, name: prod.name, price: Number(prod.wholesale_price || 0), quantity: finalQty };
                 added++;
