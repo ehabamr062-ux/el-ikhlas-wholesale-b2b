@@ -2,20 +2,18 @@
 
 > **تنبيه أمني:** لا تكتب أي كلمات مرور أو توكنات أو مفاتيح داخل الكود أو داخل Git. كل القيم السرية تُضاف في لوحة تحكم **Render → Environment** فقط.
 
-## 1. النشر على Render (مع قرص دائم لـ SQLite)
-ملف [`render.yaml`](./render.yaml) مضبوط بالفعل على:
-- خطة **`starter`** (مطلوبة لدعم القرص الدائم **Persistent Disk** حتى لا تُمسح قاعدة البيانات عند إعادة التشغيل أو النشر).
-- قرص دائم بحجم **1 GB** مربوط بالمسار `/var/data`.
-- مسار قاعدة البيانات: `/var/data/database.sqlite`.
-- مسار النسخ الاحتياطية اليومية: `/var/data/backups` (الاحتفاظ لآخر `14` يوماً).
+## 1. النشر التجريبي على Render (الخطة المجانية)
+ملف [`render.yaml`](./render.yaml) مضبوط حالياً على **خطة `free`** (بدون قرص دائم) للنشر التجريبي فقط:
+- **تحذير مهم:** قاعدة البيانات المحلية SQLite (`./database/database.sqlite`) والنسخ المحلية (`./database/backups`) **مؤقتة** على الخطة المجانية وقد تُمسح مع أي إعادة تشغيل أو Deploy.
+- **للشغل الحقيقي:** يجب الترقية إلى خطة `starter` مع قرص دائم (**Persistent Disk** على `/var/data`) أو الانتقال إلى قاعدة بيانات خارجية ثابتة، مع تفعيل نسخ تليجرام (`TG_BOT_TOKEN` + `TG_CHAT_ID`).
 - مسار فحص الصحة (Health Check): `/api/health`.
 
 ## 2. متغيرات البيئة المطلوبة على Render
 | المتغير | الوظيفة | مطلوب؟ |
 | --- | --- | --- |
 | `NODE_ENV` | مضبوط على `production` | نعم |
-| `DATABASE_PATH` | `/var/data/database.sqlite` | نعم |
-| `BACKUP_DIR` | `/var/data/backups` | نعم |
+| `DATABASE_PATH` | `./database/database.sqlite` (تجريبي) / `/var/data/database.sqlite` (مع قرص دائم) | نعم |
+| `BACKUP_DIR` | `./database/backups` (تجريبي) / `/var/data/backups` (مع قرص دائم) | نعم |
 | `BACKUP_RETENTION_DAYS` | عدد أيام الاحتفاظ بالنسخ (`14`) | اختياري |
 | `PUBLIC_URL` | رابط الخدمة على Render (مثل `https://your-app.onrender.com`) | يفضّل |
 | `ADMIN_USER` | اسم مستخدم مدير النظام | نعم |
