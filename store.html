@@ -190,6 +190,86 @@
             background: var(--brand); color: #fff; font-size: 1rem; font-weight: 900; cursor: pointer;
         }
         .empty { text-align: center; padding: 36px 16px; color: var(--muted); grid-column: 1 / -1; }
+
+        /* Phase 1: Modern El-Ikhlas B2B Storefront */
+        .search-clear {
+            position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+            border: none; background: #e2e8f0; color: #334155; width: 24px; height: 24px;
+            border-radius: 50%; font-size: 0.85rem; font-weight: 900; cursor: pointer; display: none;
+            align-items: center; justify-content: center;
+        }
+        .hero-carousel {
+            margin: 12px 14px 4px; display: flex; gap: 10px; overflow-x: auto;
+            scroll-snap-type: x mandatory; scrollbar-width: none; padding-bottom: 2px;
+        }
+        .hero-carousel::-webkit-scrollbar { display: none; }
+        .hero-slide {
+            min-width: calc(100% - 2px); scroll-snap-align: start; border-radius: 16px;
+            padding: 16px 16px; color: #fff; display: flex; align-items: center; justify-content: space-between;
+            gap: 12px; background: linear-gradient(135deg, #0f766e, #0d9488 55%, #115e59);
+            box-shadow: 0 8px 20px rgba(13, 148, 136, 0.22); position: relative; overflow: hidden;
+        }
+        .hero-slide.promo {
+            background: linear-gradient(135deg, #1e293b, #0f172a 65%, #0f766e);
+        }
+        .hero-slide.amber {
+            background: linear-gradient(135deg, #b45309, #d97706 60%, #92400e);
+        }
+        .hero-slide-title { font-size: 1.02rem; font-weight: 900; margin-bottom: 3px; line-height: 1.3; }
+        .hero-slide-sub { font-size: 0.78rem; color: rgba(255,255,255,0.88); line-height: 1.4; }
+        .hero-slide-cta {
+            background: #fff; color: #0f172a; border: none; border-radius: 10px;
+            padding: 7px 12px; font-size: 0.76rem; font-weight: 900; cursor: pointer; white-space: nowrap;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.12);
+        }
+        .section-head {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 12px 14px 6px;
+        }
+        .section-title { font-size: 0.96rem; font-weight: 900; color: var(--text); display: flex; align-items: center; gap: 6px; }
+        .section-link { border: none; background: none; color: var(--brand-dark); font-size: 0.78rem; font-weight: 800; cursor: pointer; }
+        .cat-tiles-bar {
+            display: flex; gap: 9px; overflow-x: auto; padding: 6px 14px 10px; scrollbar-width: none;
+        }
+        .cat-tiles-bar::-webkit-scrollbar { display: none; }
+        .cat-tile {
+            min-width: 74px; display: flex; flex-direction: column; align-items: center; gap: 5px;
+            background: #fff; border: 1.5px solid var(--border); border-radius: 14px;
+            padding: 8px 6px; cursor: pointer; flex-shrink: 0; transition: transform 0.12s, border-color 0.12s;
+        }
+        .cat-tile:active { transform: scale(0.96); }
+        .cat-tile.active { border-color: var(--brand); background: #f0fdfa; }
+        .cat-tile-icon {
+            width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center;
+            justify-content: center; font-size: 1.15rem; color: #fff;
+        }
+        .cat-tile-name {
+            font-size: 0.72rem; font-weight: 800; color: var(--text); text-align: center;
+            max-width: 68px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .h-strip {
+            display: flex; gap: 10px; overflow-x: auto; padding: 4px 14px 10px; scrollbar-width: none;
+        }
+        .h-strip::-webkit-scrollbar { display: none; }
+        .h-card { min-width: 162px; max-width: 162px; flex-shrink: 0; }
+        .unit-price-pill {
+            display: inline-block; background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc;
+            border-radius: 7px; padding: 2px 6px; font-size: 0.7rem; font-weight: 800;
+        }
+        .bestseller-badge {
+            display: inline-flex; align-items: center; gap: 3px; background: #fef3c7; color: #92400e;
+            border-radius: 6px; padding: 2px 6px; font-size: 0.66rem; font-weight: 900;
+        }
+        .offer-mini-card {
+            min-width: 220px; max-width: 240px; flex-shrink: 0;
+            background: linear-gradient(135deg, #fffbeb, #fef3c7); border: 1px solid #fcd34d;
+            border-radius: 14px; padding: 11px 12px; cursor: pointer;
+        }
+        .search-meta {
+            display: none; margin: 4px 14px 6px; padding: 7px 11px; border-radius: 10px;
+            background: #f0fdfa; border: 1px solid #99f6e4; color: #0f766e;
+            font-size: 0.78rem; font-weight: 800; justify-content: space-between; align-items: center;
+        }
     </style>
 </head>
 <body>
@@ -203,12 +283,60 @@
         <div class="search-wrap">
             <i class="fa-solid fa-magnifying-glass search-icon"></i>
             <input id="searchInput" class="search-input" type="search" placeholder="ابحث عن صنف، ماركة، أو كرتونة...">
+            <button id="searchClearBtn" class="search-clear" type="button" onclick="clearSearch()" title="مسح البحث">&times;</button>
         </div>
     </header>
 
     <!-- 1. الرئيسية -->
     <section id="viewHome" class="view-section active">
-        <div id="catsBar" class="cats-bar"></div>
+        <div id="homeHeroCarousel" class="hero-carousel">
+            <div class="hero-slide">
+                <div>
+                    <div class="hero-slide-title">أهلاً بك في الإخلاص للجملة</div>
+                    <div class="hero-slide-sub">أسعار جملة مباشرة لمحلك، وتوصيل سريع لحد باب السوبرماركت.</div>
+                </div>
+                <button class="hero-slide-cta" onclick="switchTab('Offers', document.querySelectorAll('.nav-item')[2])">العروض</button>
+            </div>
+            <div class="hero-slide promo">
+                <div>
+                    <div class="hero-slide-title">سعر الكرتونة والقطعة واضح</div>
+                    <div class="hero-slide-sub">احسب مكسب محلك قبل ما تطلب، والكميات مربوطة بالمخزون الفعلي.</div>
+                </div>
+                <button class="hero-slide-cta" onclick="document.getElementById('searchInput').focus()">بحث سريع</button>
+            </div>
+        </div>
+
+        <div id="searchMeta" class="search-meta">
+            <span id="searchMetaText"></span>
+            <button type="button" onclick="clearSearch()" style="border:none; background:none; color:#0f766e; font-weight:900; cursor:pointer;">إلغاء البحث</button>
+        </div>
+
+        <div class="section-head">
+            <div class="section-title"><i class="fa-solid fa-layer-group" style="color:var(--brand);"></i> الأقسام</div>
+            <button class="section-link" onclick="switchTab('Categories', document.querySelectorAll('.nav-item')[1])">عرض الكل</button>
+        </div>
+        <div id="catsBar" class="cat-tiles-bar"></div>
+
+        <div id="homeOffersSection" style="display:none;">
+            <div class="section-head">
+                <div class="section-title"><i class="fa-solid fa-fire" style="color:#f59e0b;"></i> عروض مخصصة لك</div>
+                <button class="section-link" onclick="switchTab('Offers', document.querySelectorAll('.nav-item')[2])">كل العروض</button>
+            </div>
+            <div id="homeOffersStrip" class="h-strip"></div>
+        </div>
+
+        <div id="bestSellersSection" style="display:none;">
+            <div class="section-head">
+                <div class="section-title"><i class="fa-solid fa-star" style="color:#f59e0b;"></i> الأكثر مبيعاً</div>
+                <span style="font-size:0.72rem; color:var(--muted); font-weight:700;">اطلبها سريعاً</span>
+            </div>
+            <div id="bestSellersStrip" class="h-strip"></div>
+        </div>
+
+        <div class="section-head">
+            <div id="allProductsHeading" class="section-title"><i class="fa-solid fa-boxes-stacked" style="color:var(--brand);"></i> كل الأصناف</div>
+            <span id="productsCountBadge" style="font-size:0.72rem; color:var(--muted); font-weight:800;"></span>
+        </div>
         <main id="productsGrid" class="grid"><div class="empty">جاري تحميل الأصناف...</div></main>
     </section>
 
@@ -445,13 +573,88 @@
             if (changed) localStorage.setItem('ikhlas_saved_cart', JSON.stringify(cart));
         }
 
+        let bestSellers = [];
+        let homeOffers = [];
+
+        function getCategoryVisual(name, idx) {
+            const n = String(name || '');
+            const palette = ['#0d9488', '#d97706', '#2563eb', '#7c3aed', '#e11d48', '#059669', '#ea580c', '#0284c7'];
+            let icon = 'fa-boxes-stacked';
+            if (n.includes('زيت') || n.includes('سمن')) icon = 'fa-bottle-droplet';
+            else if (n.includes('سكر') || n.includes('دقيق') || n.includes('أرز') || n.includes('رز')) icon = 'fa-wheat-awn';
+            else if (n.includes('مكرون') || n.includes('بقول')) icon = 'fa-bowl-food';
+            else if (n.includes('مشروب') || n.includes('عصير') || n.includes('مياه') || n.includes('بيبسي')) icon = 'fa-bottle-water';
+            else if (n.includes('ألبان') || n.includes('جبن') || n.includes('لبن')) icon = 'fa-cheese';
+            else if (n.includes('منظف') || n.includes('صابون')) icon = 'fa-spray-can-sparkles';
+            else if (n.includes('شاي') || n.includes('قهو') || n.includes('بن')) icon = 'fa-mug-hot';
+            else if (n.includes('شيبس') || n.includes('بسكوت') || n.includes('حلوي')) icon = 'fa-cookie-bite';
+            else if (n.includes('تونه') || n.includes('معلب') || n.includes('صلص')) icon = 'fa-jar';
+            return { icon, color: palette[idx % palette.length] };
+        }
+
+        function renderHeroAndOffers() {
+            const hero = document.getElementById('homeHeroCarousel');
+            if (hero) {
+                const slides = [];
+                (homeOffers || []).slice(0, 3).forEach((o, i) => {
+                    const cls = i % 2 === 0 ? 'amber' : 'promo';
+                    slides.push(`<div class="hero-slide ${cls}">
+                        <div>
+                            <div class="hero-slide-title">🔥 ${o.title || o.name || 'عرض خاص للتجار'}</div>
+                            <div class="hero-slide-sub">${o.description || 'استفد من عرض التوفير الحالي قبل نفاد الكمية.'}</div>
+                        </div>
+                        <button class="hero-slide-cta" onclick="switchTab('Offers', document.querySelectorAll('.nav-item')[2])">عرض التفاصيل</button>
+                    </div>`);
+                });
+                slides.push(`<div class="hero-slide">
+                    <div>
+                        <div class="hero-slide-title">أهلاً بك في الإخلاص للجملة</div>
+                        <div class="hero-slide-sub">أسعار جملة مباشرة لمحلك، وتوصيل سريع لحد باب السوبرماركت.</div>
+                    </div>
+                    <button class="hero-slide-cta" onclick="switchTab('Offers', document.querySelectorAll('.nav-item')[2])">العروض</button>
+                </div>`);
+                slides.push(`<div class="hero-slide promo">
+                    <div>
+                        <div class="hero-slide-title">سعر الكرتونة والقطعة واضح</div>
+                        <div class="hero-slide-sub">احسب مكسب محلك قبل ما تطلب، والكميات مربوطة بالمخزون الفعلي.</div>
+                    </div>
+                    <button class="hero-slide-cta" onclick="document.getElementById('searchInput').focus()">بحث سريع</button>
+                </div>`);
+                hero.innerHTML = slides.join('');
+            }
+
+            const offersSec = document.getElementById('homeOffersSection');
+            const offersStrip = document.getElementById('homeOffersStrip');
+            if (offersSec && offersStrip) {
+                if (Array.isArray(homeOffers) && homeOffers.length > 0) {
+                    offersSec.style.display = 'block';
+                    offersStrip.innerHTML = homeOffers.map(o => `
+                        <div class="offer-mini-card" onclick="switchTab('Offers', document.querySelectorAll('.nav-item')[2])">
+                            <div style="font-weight:900; font-size:0.88rem; color:#92400e; margin-bottom:3px;">🔥 ${o.title || o.name || 'عرض خاص'}</div>
+                            <div style="font-size:0.76rem; color:#78350f; line-height:1.4;">${o.description || 'عرض متاح الآن للتجار'}</div>
+                        </div>
+                    `).join('');
+                } else {
+                    offersSec.style.display = 'none';
+                }
+            }
+        }
+
+        function clearSearch() {
+            const input = document.getElementById('searchInput');
+            if (input) input.value = '';
+            renderProducts();
+        }
+
         async function loadInitialData() {
             try {
-                const [cfgRes, catsRes, prodsRes, zonesRes] = await Promise.all([
+                const [cfgRes, catsRes, prodsRes, zonesRes, bestRes, offersRes] = await Promise.all([
                     fetch('/api/config'),
                     fetch('/api/categories'),
                     fetch('/api/products'),
-                    fetch('/api/zones')
+                    fetch('/api/zones'),
+                    fetch('/api/products/best-sellers?limit=8').catch(() => null),
+                    fetch('/api/offers').catch(() => null)
                 ]);
                 const cfg = await cfgRes.json();
                 storeSettings = cfg || {};
@@ -462,9 +665,13 @@
                 allCategories = await catsRes.json();
                 allProducts = await prodsRes.json();
                 const zones = await zonesRes.json();
+                if (bestRes && bestRes.ok) bestSellers = await bestRes.json().catch(() => []);
+                if (offersRes && offersRes.ok) homeOffers = await offersRes.json().catch(() => []);
 
                 clampCartToStock();
+                renderHeroAndOffers();
                 renderCategories();
+                renderBestSellers();
                 renderProducts();
                 updateCartBar();
                 const zoneOptions = (zones || []).map(z => `<option value="${z.id}">${z.name}</option>`).join('') || '<option value="1">المنطقة الرئيسية</option>';
@@ -473,7 +680,7 @@
                 const regZSel = document.getElementById('regZoneSelect');
                 if (regZSel) regZSel.innerHTML = zoneOptions;
 
-                const saved = JSON.parse(localStorage.getItem('ikhlas_customer_info') || '{}');
+                const saved = getSavedCustomerInfo();
                 if (saved.storeName) document.getElementById('storeName').value = saved.storeName;
                 if (saved.phone) document.getElementById('storePhone').value = saved.phone;
                 if (saved.zoneId && zSel) zSel.value = String(saved.zoneId);
@@ -489,19 +696,32 @@
 
         function renderCategories() {
             const bar = document.getElementById('catsBar');
-            const pills = [`<button class="cat-pill ${activeCategory==='all'?'active':''}" onclick="setCategory('all')">الكل</button>`];
-            (allCategories || []).forEach(c => {
-                pills.push(`<button class="cat-pill ${String(activeCategory)===String(c.id)?'active':''}" onclick="setCategory('${c.id}')">${c.name}</button>`);
+            const tiles = [`<button class="cat-tile ${activeCategory==='all'?'active':''}" onclick="setCategory('all')">
+                <div class="cat-tile-icon" style="background:linear-gradient(135deg,#0f766e,#0d9488);"><i class="fa-solid fa-grid-2 fa-border-all"></i></div>
+                <span class="cat-tile-name">الكل</span>
+            </button>`];
+            (allCategories || []).forEach((c, idx) => {
+                const vis = getCategoryVisual(c.name, idx);
+                const imgOrIcon = c.image_url
+                    ? `<img src="${c.image_url}" alt="${c.name}" style="width:100%;height:100%;object-fit:cover;border-radius:12px;">`
+                    : `<i class="fa-solid ${vis.icon}"></i>`;
+                tiles.push(`<button class="cat-tile ${String(activeCategory)===String(c.id)?'active':''}" onclick="setCategory('${c.id}')">
+                    <div class="cat-tile-icon" style="background:${vis.color};">${imgOrIcon}</div>
+                    <span class="cat-tile-name">${c.name}</span>
+                </button>`);
             });
-            bar.innerHTML = pills.join('');
+            bar.innerHTML = tiles.join('');
 
             const grid = document.getElementById('categoriesGrid');
-            grid.innerHTML = (allCategories || []).map(c => `
-                <div class="cat-card" onclick="setCategory('${c.id}'); switchTab('Home', document.querySelectorAll('.nav-item')[0]);">
-                    <i class="fa-solid fa-box-open"></i>
+            grid.innerHTML = (allCategories || []).map((c, idx) => {
+                const vis = getCategoryVisual(c.name, idx);
+                return `<div class="cat-card" onclick="setCategory('${c.id}'); switchTab('Home', document.querySelectorAll('.nav-item')[0]);">
+                    <div class="cat-tile-icon" style="background:${vis.color}; margin:0 auto 8px; width:50px; height:50px; font-size:1.3rem;">
+                        ${c.image_url ? `<img src="${c.image_url}" alt="${c.name}" style="width:100%;height:100%;object-fit:cover;border-radius:12px;">` : `<i class="fa-solid ${vis.icon}"></i>`}
+                    </div>
                     <div class="cat-card-title">${c.name}</div>
-                </div>
-            `).join('');
+                </div>`;
+            }).join('');
         }
 
         function setCategory(id) {
@@ -510,73 +730,126 @@
             renderProducts();
         }
 
+        function buildProductCardHtml(p, isHorizontal) {
+            const stock = Math.max(0, parseInt(p.stock_cartons, 10) || 0);
+            const qty = cart[p.id] ? Math.min(stock, cart[p.id].quantity) : 0;
+            const price = Number(p.wholesale_price || 0);
+            const pieces = Number(p.pieces_per_carton || 0);
+            const unitPrice = pieces > 0 ? (price / pieces) : null;
+            const retailPrice = Number(p.retail_suggested_price || 0);
+            const profitPerPiece = (retailPrice > 0 && unitPrice !== null && retailPrice > unitPrice) ? (retailPrice - unitPrice) : 0;
+            let subUnitsHtml = '';
+            try {
+                const su = typeof p.units_json === 'string' ? JSON.parse(p.units_json || '[]') : (p.units_json || []);
+                if (Array.isArray(su) && su.length) {
+                    subUnitsHtml = `<div style="font-size:0.7rem; color:#0f766e; margin-top:4px; font-weight:700;">` +
+                        su.map(u => `${u.name}: ${Number(u.price || 0).toLocaleString('ar-EG')} ج.م`).join(' • ') +
+                        `</div>`;
+                }
+            } catch (_) {}
+            let ctrl;
+            if (stock <= 0) {
+                ctrl = `<button class="add-btn" disabled>نفذت الكمية</button>`;
+            } else if (qty > 0) {
+                const atMax = qty >= stock;
+                ctrl = `<div class="qty-ctrl">
+                    <button class="qty-btn" onclick="changeQty(${p.id}, -1)">-</button>
+                    <span class="qty-val">${qty}</span>
+                    <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى للمخزون"' : ''} onclick="changeQty(${p.id}, 1)">+</button>
+                   </div>
+                   ${atMax ? `<div style="font-size:0.68rem; color:#b45309; font-weight:800; text-align:center; margin-top:3px;">الحد الأقصى (${stock})</div>` : ''}`;
+            } else {
+                ctrl = `<button class="add-btn" onclick="changeQty(${p.id}, 1)"><i class="fa-solid fa-cart-plus"></i> أضف للطلبية</button>`;
+            }
+            const imgHtml = p.image_url
+                ? `<div class="prod-img-wrap"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
+                : `<div class="prod-img-wrap"><i class="fa-solid fa-box-open prod-img-placeholder"></i></div>`;
+            const badgeHtml = (isHorizontal && Number(p.sold_cartons || 0) > 0)
+                ? `<span class="bestseller-badge"><i class="fa-solid fa-fire"></i> الأكثر مبيعاً</span>`
+                : `<span class="cat-tag">${p.category_name || 'جملة'}</span>`;
+            return `<div class="card ${isHorizontal ? 'h-card' : ''}">
+                <div>
+                    <div class="card-top">
+                        ${badgeHtml}
+                        <span class="stock-tag" style="${stock<=0?'color:#dc2626;':''}">${stock > 0 ? `متاح: ${stock}` : 'نفذت'}</span>
+                    </div>
+                    ${imgHtml}
+                    <div class="prod-name">${p.name}</div>
+                    <div class="prod-meta">${p.unit_description || ''} ${pieces ? `• ${pieces} قطعة/كرتونة` : ''}</div>
+                </div>
+                <div>
+                    <div class="price-box">
+                        <div class="price-main">${price.toLocaleString('ar-EG')} ج.م <span style="font-size:0.7rem; font-weight:700; color:#64748b;">/ كرتونة</span></div>
+                        <div class="price-sub" style="align-items:center; flex-wrap:wrap; gap:4px; margin-top:4px;">
+                            ${unitPrice !== null ? `<span class="unit-price-pill">القطعة: ${unitPrice.toFixed(2)} ج.م</span>` : ''}
+                            ${retailPrice > 0 ? `<span class="profit-chip">بيع مقترح: ${retailPrice}${profitPerPiece > 0 ? ` (ربح +${profitPerPiece.toFixed(2)})` : ''}</span>` : ''}
+                        </div>
+                        ${subUnitsHtml}
+                    </div>
+                    ${ctrl}
+                </div>
+            </div>`;
+        }
+
+        function renderBestSellers() {
+            const sec = document.getElementById('bestSellersSection');
+            const strip = document.getElementById('bestSellersStrip');
+            if (!sec || !strip) return;
+            const list = Array.isArray(bestSellers) && bestSellers.length ? bestSellers : allProducts.slice(0, 6);
+            if (!list.length) { sec.style.display = 'none'; return; }
+            sec.style.display = 'block';
+            strip.innerHTML = list.map(p => {
+                const fresh = allProducts.find(x => x.id === p.id) || p;
+                return buildProductCardHtml(Object.assign({}, fresh, { sold_cartons: p.sold_cartons || 0 }), true);
+            }).join('');
+        }
+
         function renderProducts() {
             const q = document.getElementById('searchInput').value.trim().toLowerCase();
+            const isSearching = q.length > 0;
+            const clearBtn = document.getElementById('searchClearBtn');
+            if (clearBtn) clearBtn.style.display = isSearching ? 'flex' : 'none';
+
+            // إخفاء البانر والعروض والأكثر مبيعاً أثناء البحث السريع لظهور النتائج فوراً
+            const heroEl = document.getElementById('homeHeroCarousel');
+            const offersSec = document.getElementById('homeOffersSection');
+            const bestSec = document.getElementById('bestSellersSection');
+            if (heroEl) heroEl.style.display = isSearching ? 'none' : 'flex';
+            if (offersSec) offersSec.style.display = (!isSearching && homeOffers.length > 0) ? 'block' : 'none';
+            if (bestSec) bestSec.style.display = (!isSearching && (bestSellers.length > 0 || allProducts.length > 0)) ? 'block' : 'none';
+            if (!isSearching) renderBestSellers();
+
             const list = (allProducts || []).filter(p => {
                 const catOk = activeCategory === 'all' || String(p.category_id) === String(activeCategory);
-                const qOk = !q || (p.name || '').toLowerCase().includes(q) || (p.brand || '').toLowerCase().includes(q);
+                const qOk = !q || (p.name || '').toLowerCase().includes(q) || (p.brand || '').toLowerCase().includes(q) || (p.category_name || '').toLowerCase().includes(q);
                 return catOk && qOk;
             });
+
+            const metaEl = document.getElementById('searchMeta');
+            const metaText = document.getElementById('searchMetaText');
+            if (metaEl && metaText) {
+                if (isSearching) {
+                    metaEl.style.display = 'flex';
+                    metaText.textContent = `نتائج البحث عن "${q}": ${list.length} صنف`;
+                } else {
+                    metaEl.style.display = 'none';
+                }
+            }
+
+            const countBadge = document.getElementById('productsCountBadge');
+            if (countBadge) countBadge.textContent = `${list.length} صنف`;
+            const headingEl = document.getElementById('allProductsHeading');
+            if (headingEl) {
+                const catObj = activeCategory === 'all' ? null : (allCategories || []).find(c => String(c.id) === String(activeCategory));
+                headingEl.innerHTML = `<i class="fa-solid fa-boxes-stacked" style="color:var(--brand);"></i> ${catObj ? catObj.name : 'كل الأصناف'}`;
+            }
+
             const grid = document.getElementById('productsGrid');
             if (!list.length) {
                 grid.innerHTML = '<div class="empty">لا توجد أصناف مطابقة للبحث</div>';
                 return;
             }
-            grid.innerHTML = list.map(p => {
-                const stock = Math.max(0, parseInt(p.stock_cartons, 10) || 0);
-                const qty = cart[p.id] ? Math.min(stock, cart[p.id].quantity) : 0;
-                const price = Number(p.wholesale_price || 0);
-                const pieces = Number(p.pieces_per_carton || 0);
-                const unitPrice = pieces > 0 ? (price / pieces).toFixed(2) : null;
-                let subUnitsHtml = '';
-                try {
-                    const su = typeof p.units_json === 'string' ? JSON.parse(p.units_json || '[]') : (p.units_json || []);
-                    if (Array.isArray(su) && su.length) {
-                        subUnitsHtml = `<div style="font-size:0.7rem; color:#0f766e; margin-top:4px; font-weight:700;">` +
-                            su.map(u => `${u.name}: ${Number(u.price || 0).toLocaleString('ar-EG')} ج.م`).join(' • ') +
-                            `</div>`;
-                    }
-                } catch (_) {}
-                let ctrl;
-                if (stock <= 0) {
-                    ctrl = `<button class="add-btn" disabled>نفذت الكمية</button>`;
-                } else if (qty > 0) {
-                    const atMax = qty >= stock;
-                    ctrl = `<div class="qty-ctrl">
-                        <button class="qty-btn" onclick="changeQty(${p.id}, -1)">-</button>
-                        <span class="qty-val">${qty}</span>
-                        <button class="qty-btn" ${atMax ? 'disabled title="وصلت للحد الأقصى للمخزون"' : ''} onclick="changeQty(${p.id}, 1)">+</button>
-                       </div>
-                       ${atMax ? `<div style="font-size:0.68rem; color:#b45309; font-weight:800; text-align:center; margin-top:3px;">وصلت للحد الأقصى المتاح (${stock})</div>` : ''}`;
-                } else {
-                    ctrl = `<button class="add-btn" onclick="changeQty(${p.id}, 1)"><i class="fa-solid fa-cart-plus"></i> أضف للطلبية</button>`;
-                }
-                const imgHtml = p.image_url
-                    ? `<div class="prod-img-wrap"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
-                    : `<div class="prod-img-wrap"><i class="fa-solid fa-box-open prod-img-placeholder"></i></div>`;
-                return `<div class="card">
-                    <div>
-                        <div class="card-top">
-                            <span class="cat-tag">${p.category_name || 'جملة'}</span>
-                            <span class="stock-tag" style="${stock<=0?'color:#dc2626;':''}">${stock > 0 ? `متاح: ${stock}` : 'غير متاح'}</span>
-                        </div>
-                        ${imgHtml}
-                        <div class="prod-name">${p.name}</div>
-                        <div class="prod-meta">${p.unit_description || ''} ${pieces ? `• ${pieces} قطعة` : ''}</div>
-                    </div>
-                    <div>
-                        <div class="price-box">
-                            <div class="price-main">${price.toLocaleString('ar-EG')} ج.م <span style="font-size:0.72rem; font-weight:700; color:#64748b;">/ كرتونة</span></div>
-                            <div class="price-sub">
-                                <span>${unitPrice ? `القطعة: ${unitPrice} ج.م` : ''}</span>
-                                <span class="profit-chip">${p.retail_suggested_price ? `بيع: ${p.retail_suggested_price}` : ''}</span>
-                            </div>
-                            ${subUnitsHtml}
-                        </div>
-                        ${ctrl}
-                    </div>
-                </div>`;
-            }).join('');
+            grid.innerHTML = list.map(p => buildProductCardHtml(p, false)).join('');
         }
 
         function changeQty(pid, delta) {

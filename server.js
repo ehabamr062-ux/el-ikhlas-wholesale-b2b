@@ -1285,6 +1285,27 @@ app.get('/api/products', (req, res) => {
     });
 });
 
+// 4.1 Best Selling Products (read-only public summary for storefront)
+app.get('/api/products/best-sellers', (req, res) => {
+    const limit = Math.max(1, Math.min(20, parseInt(req.query.limit, 10) || 8));
+    const sql = `
+        SELECT p.*, c.name as category_name, c.icon as category_icon,
+               COALESCE(SUM(CASE WHEN o.id IS NOT NULL AND o.status != 'ملغي' THEN oi.quantity_cartons ELSE 0 END), 0) as sold_cartons
+        FROM products p
+        LEFT JOIN categories c ON p.category_id = c.id
+        LEFT JOIN order_items oi ON oi.product_id = p.id
+        LEFT JOIN orders o ON o.id = oi.order_id
+        WHERE p.is_available = 1
+        GROUP BY p.id
+        ORDER BY sold_cartons DESC, p.stock_cartons DESC, p.id ASC
+        LIMIT ?
+    `;
+    db.all(sql, [limit], (err, rows) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json(rows || []);
+    });
+});
+
 // 5. Add New Product (محمي بصلاحيات الإدارة)
 app.post('/api/products', requireAdminAuth, (req, res) => {
     const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
