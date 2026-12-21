@@ -2048,12 +2048,9 @@ app.get('/api/stats', requireAdminAuth, (req, res) => {
     });
 });
 
-// 11. جلب قائمة الكوبونات النشطة (Coupons API)
+// 11. الكوبونات سرية بقرار الإدارة: لا تُعرض قائمتها علنًا، والتحقق بالكود فقط عبر /validate
 app.get('/api/coupons', (req, res) => {
-    db.all("SELECT * FROM coupons WHERE is_active = 1", (err, rows) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json(rows || []);
-    });
+    res.json([]);
 });
 
 // 12. التحقق من صلاحية كوبون خصم (مؤمن ضد التخمين والتجربة المتكررة)

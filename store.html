@@ -1115,12 +1115,8 @@
         async function loadOffers() {
             const box = document.getElementById('offersList');
             try {
-                const [offRes, cpnRes] = await Promise.all([
-                    fetch('/api/offers'),
-                    fetch('/api/coupons').catch(() => null)
-                ]);
+                const offRes = await fetch('/api/offers');
                 const offers = await offRes.json();
-                const coupons = (cpnRes && cpnRes.ok) ? await cpnRes.json().catch(() => []) : [];
                 let html = '';
                 if (Array.isArray(offers) && offers.length) {
                     html += offers.map(o => `
@@ -1131,22 +1127,7 @@
                         </div>
                     `).join('');
                 }
-                if (Array.isArray(coupons) && coupons.length) {
-                    html += `<h4 style="font-weight:900; margin:14px 0 8px;">🎟️ أكواد الخصم المتاحة</h4>`;
-                    html += coupons.map(c => {
-                        const valText = c.discount_type === 'percent'
-                            ? `خصم ${c.discount_amount}%`
-                            : `خصم ${Number(c.discount_amount || 0).toLocaleString('ar-EG')} ج.م`;
-                        return `<div class="order-card" style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-style:dashed; border-color:#0d9488;">
-                            <div>
-                                <div style="font-weight:900; color:#0f766e; font-size:0.95rem;">${c.code} • ${valText}</div>
-                                <div style="font-size:0.75rem; color:#64748b;">${c.description || ''} ${Number(c.min_order_amount || 0) > 0 ? `(الحد الأدنى: ${Number(c.min_order_amount).toLocaleString('ar-EG')} ج.م)` : ''}</div>
-                            </div>
-                            <button type="button" onclick="useCouponCode('${String(c.code || '').replace(/'/g, '')}')" style="padding:6px 11px; border:none; border-radius:8px; background:#0f766e; color:#fff; font-size:0.76rem; font-weight:800; cursor:pointer; white-space:nowrap;">استخدام</button>
-                        </div>`;
-                    }).join('');
-                }
-                box.innerHTML = html || '<div class="empty">لا توجد عروض أو كوبونات نشطة حالياً، تابعنا باستمرار!</div>';
+                box.innerHTML = html || '<div class="empty">لا توجد عروض نشطة حالياً، تابعنا باستمرار!</div>';
             } catch (e) {
                 box.innerHTML = '<div class="empty">تعذر تحميل العروض</div>';
             }
