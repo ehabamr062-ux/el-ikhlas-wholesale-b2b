@@ -4969,6 +4969,7 @@ ${itemsText}
             document.getElementById('editProdId').value = p.id;
             document.getElementById('prodModalTitle').innerHTML = '<i class="fa-solid fa-pen"></i> تعديل بيانات الصنف';
             document.getElementById('newProdName').value = p.name || '';
+            document.getElementById('newProdBarcode').value = p.barcode || '';
             document.getElementById('newProdUnit').value = p.unit_description || 'كرتونة';
             document.getElementById('newProdWholesale').value = p.wholesale_price ?? '';
             document.getElementById('newProdCost').value = p.cost_price ?? '';
@@ -7108,10 +7109,15 @@ ${itemsText}
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token: token })
                 });
-                const data = await res.json();
+                let data = await res.json();
+                if (!data.valid) {
+                    const er = await fetch(`${API_BASE}/api/employee/verify`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ token }) });
+                    data = await er.json();
+                }
                 if (data.valid) {
                     hideLoginModal();
                     loadInitialData();
+                    if (window.applyRoleVisibility) setTimeout(window.applyRoleVisibility, 300);
                 } else {
                     localStorage.removeItem('ikhlas_admin_token');
                     showLoginModal();
@@ -7164,6 +7170,7 @@ ${itemsText}
                     errDiv.style.display = 'none';
                     hideLoginModal();
                     loadInitialData();
+                    if (window.applyRoleVisibility) setTimeout(window.applyRoleVisibility, 300);
                 } else {
                     errDiv.innerText = data.error || 'بيانات الدخول غير صحيحة';
                     errDiv.style.display = 'block';
@@ -7467,6 +7474,7 @@ ${itemsText}
     const rows=(data.rows||[]).slice(0,50).map(r=>`<tr><td>${r.line}</td><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.barcode||'')}</td><td>${r.wholesale_price}</td><td>${r.stock_cartons}</td><td>${r.action==='update'?'تحديث':'جديد'}</td></tr>`).join('');
     box.innerHTML=`<div style="font-weight:900;color:${data.errors&&data.errors.length?'#b91c1c':'#0f766e'}">${escapeHtml(data.message||data.error||'')}</div>`
       +(data.errors&&data.errors.length?`<div style="color:#b91c1c">${data.errors.map(escapeHtml).join('<br>')}</div>`:'')
+      +(data.warnings&&data.warnings.length?`<div style="color:#b45309;font-weight:700">${data.warnings.map(escapeHtml).join('<br>')}</div>`:'')
       +(rows?`<table class="erp-table"><thead><tr><th>سطر</th><th>المنتج</th><th>باركود</th><th>جملة</th><th>مخزون</th><th>إجراء</th></tr></thead><tbody>${rows}</tbody></table>`:'');
     if(data.success&&!previewOnly&&typeof loadData==='function')loadData();
   }
@@ -7512,6 +7520,40 @@ ${itemsText}
       }catch(_){}
     };
   }
+})();
+</script>
+
+<script>
+// إخفاء أقسام لوحة الإدارة حسب دور الموظف، والسائق يروح لشاشة السائق
+(function(){
+  const allowed={
+    warehouse:['viewProducts','viewCategories','viewSubcategories','viewOrders','viewPrint','viewPurchases','viewStock','viewInventory','viewTransfers','viewBrands','viewPrep','viewShipments'],
+    accountant:['viewAnalytics','viewOrders','viewReports','viewProfit','viewExpenses','viewPurchases','viewCustomers','viewInvoices','viewSupport','viewCoupons','viewNotifications'],
+    admin:null
+  };
+  async function applyRole(){
+    const token=localStorage.getItem('ikhlas_admin_token'); if(!token)return;
+    try{
+      const res=await fetch(`${API_BASE}/api/employee/verify`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+      const data=await res.json(); if(!data.valid)return;
+      const role=data.employee&&data.employee.role;
+      window.__authRole=role;
+      if(role==='driver'){
+        localStorage.setItem('ikhlas_driver_token',token);
+        localStorage.removeItem('ikhlas_admin_token');
+        alert('حسابك سائق، هتتنقل لشاشة السائق');
+        location.href='driver.html'; return;
+      }
+      const list=allowed[role]; if(!list)return;
+      document.querySelectorAll('.sidebar-link[data-view]').forEach(a=>{
+        if(!list.includes(a.dataset.view)) a.style.display='none';
+      });
+      const first=document.querySelector('.sidebar-link[data-view="'+list[0]+'"]');
+      if(first&&typeof switchView==='function') switchView(list[0],first);
+    }catch(_){}
+  }
+  document.addEventListener('DOMContentLoaded',()=>setTimeout(applyRole,300));
+  window.applyRoleVisibility=applyRole;
 })();
 </script>
 </body>
