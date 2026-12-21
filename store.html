@@ -270,6 +270,33 @@
             background: #f0fdfa; border: 1px solid #99f6e4; color: #0f766e;
             font-size: 0.78rem; font-weight: 800; justify-content: space-between; align-items: center;
         }
+        /* Phase 3: Tracking Stepper & Notifications */
+        .notif-btn {
+            position: relative; background: rgba(255,255,255,0.18); color: #fff; border: none;
+            width: 36px; height: 36px; border-radius: 50%; cursor: pointer; font-size: 1rem;
+            display: inline-flex; align-items: center; justify-content: center;
+        }
+        .notif-badge {
+            position: absolute; top: -3px; left: -3px; min-width: 18px; height: 18px;
+            padding: 0 4px; border-radius: 999px; background: #ef4444; color: #fff;
+            font-size: 0.65rem; font-weight: 900; display: none; align-items: center; justify-content: center;
+            border: 1.5px solid #0f766e;
+        }
+        .track-steps { display: flex; flex-direction: column; gap: 0; margin: 12px 0; }
+        .track-step { display: flex; gap: 10px; align-items: flex-start; position: relative; padding-bottom: 14px; }
+        .track-step:last-child { padding-bottom: 0; }
+        .track-step::before {
+            content: ''; position: absolute; right: 11px; top: 24px; bottom: 0; width: 2px; background: #e2e8f0;
+        }
+        .track-step.done::before { background: var(--brand); }
+        .track-step:last-child::before { display: none; }
+        .track-dot {
+            width: 24px; height: 24px; border-radius: 50%; background: #e2e8f0; color: #64748b;
+            display: flex; align-items: center; justify-content: center; font-size: 0.72rem; font-weight: 900;
+            flex-shrink: 0; z-index: 1;
+        }
+        .track-step.done .track-dot { background: var(--brand); color: #fff; }
+        .track-step.active .track-dot { background: #f59e0b; color: #fff; box-shadow: 0 0 0 4px rgba(245,158,11,0.25); }
     </style>
 </head>
 <body>
@@ -278,7 +305,13 @@
             <div class="brand-title">
                 <i class="fa-solid fa-boxes-stacked"></i> <span id="brandNameText">متجر الجملة</span>
             </div>
-            <button id="installBtn" class="install-btn"><i class="fa-solid fa-download"></i> تثبيت التطبيق</button>
+            <div style="display:flex; align-items:center; gap:8px;">
+                <button id="installBtn" class="install-btn"><i class="fa-solid fa-download"></i> تثبيت التطبيق</button>
+                <button id="notifBellBtn" class="notif-btn" type="button" onclick="openNotificationsModal()" title="إشعارات الطلبات">
+                    <i class="fa-solid fa-bell"></i>
+                    <span id="notifBadge" class="notif-badge">0</span>
+                </button>
+            </div>
         </div>
         <div class="search-wrap">
             <i class="fa-solid fa-magnifying-glass search-icon"></i>
@@ -450,6 +483,28 @@
     </div>
 
     <div id="storeToast" class="store-toast"></div>
+
+    <!-- نافذة تتبع الطلب خطوة بخطوة -->
+    <div id="orderTrackingModal" class="modal-backdrop" onclick="if(event.target===this) closeOrderTracking()">
+        <div class="modal-sheet">
+            <div class="sheet-head">
+                <h3 id="trackModalTitle" style="font-weight:900;">🚚 تتبع الطلب</h3>
+                <button class="close-btn" onclick="closeOrderTracking()">&times;</button>
+            </div>
+            <div id="orderTrackingBody"><div class="empty">جاري تحميل حالة الطلب...</div></div>
+        </div>
+    </div>
+
+    <!-- نافذة إشعارات حالة الطلبات -->
+    <div id="notificationsModal" class="modal-backdrop" onclick="if(event.target===this) closeNotificationsModal()">
+        <div class="modal-sheet">
+            <div class="sheet-head">
+                <h3 style="font-weight:900;">🔔 إشعارات الطلبات</h3>
+                <button class="close-btn" onclick="closeNotificationsModal()">&times;</button>
+            </div>
+            <div id="notificationsList"><div class="empty">لا توجد إشعارات جديدة</div></div>
+        </div>
+    </div>
 
     <!-- نافذة تسجيل التاجر الجديد أو الدخول برقم الموبايل ورمز PIN -->
     <div id="merchantRegisterModal" class="modal-backdrop">
@@ -1400,9 +1455,10 @@
                         <span class="status-step ${s4?'done':''}">✓ تسليم</span>
                     </div>` : ''}
                     ${itemsHtml}
-                    <div style="display:flex; gap:6px; margin-top:10px;">
-                        ${items.length ? `<button type="button" onclick="toggleOrderItems(${idx})" style="flex:1; padding:8px; border:1px solid #cbd5e1; border-radius:9px; background:#fff; color:#334155; font-weight:800; font-size:0.8rem; cursor:pointer;">📄 تفاصيل الأصناف</button>` : ''}
-                        ${items.length ? `<button type="button" onclick="reorder(${idx})" style="flex:1; padding:8px; border:1px solid #99f6e4; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.8rem; cursor:pointer;">🔄 إعادة طلب</button>` : ''}
+                    <div style="display:flex; gap:6px; margin-top:10px; flex-wrap:wrap;">
+                        <button type="button" onclick="openOrderTracking(${o.id})" style="flex:1; padding:8px; border:1px solid #0f766e; border-radius:9px; background:#0f766e; color:#fff; font-weight:800; font-size:0.78rem; cursor:pointer;">🚚 تتبع الطلب</button>
+                        ${items.length ? `<button type="button" onclick="toggleOrderItems(${idx})" style="flex:1; padding:8px; border:1px solid #cbd5e1; border-radius:9px; background:#fff; color:#334155; font-weight:800; font-size:0.78rem; cursor:pointer;">📄 الأصناف</button>` : ''}
+                        ${items.length ? `<button type="button" onclick="reorder(${idx})" style="flex:1; padding:8px; border:1px solid #99f6e4; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.78rem; cursor:pointer;">🔄 إعادة طلب</button>` : ''}
                     </div>
                 </div>`;
             }).join('');
@@ -1662,8 +1718,134 @@
             }
         }
 
+        // Phase 3: Order Tracking & Notifications
+        function closeOrderTracking() {
+            document.getElementById('orderTrackingModal').style.display = 'none';
+        }
+
+        function closeNotificationsModal() {
+            document.getElementById('notificationsModal').style.display = 'none';
+        }
+
+        async function openOrderTracking(orderId) {
+            const modal = document.getElementById('orderTrackingModal');
+            const body = document.getElementById('orderTrackingBody');
+            const title = document.getElementById('trackModalTitle');
+            title.textContent = '🚚 تتبع الطلب';
+            body.innerHTML = '<div class="empty">جاري تحميل حالة الطلب...</div>';
+            modal.style.display = 'flex';
+            try {
+                const res = await fetch(`/api/customer/orders/${orderId}/tracking`, { headers: getCustomerAuthHeaders() });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'تعذر تحميل تفاصيل التتبع');
+                const o = data.order || {};
+                const tl = data.timeline || { steps: [], cancelled: false };
+                const events = Array.isArray(data.events) ? data.events : [];
+                title.textContent = `🚚 تتبع طلب #${o.order_number || o.id}`;
+                const stepsHtml = tl.cancelled
+                    ? `<div style="padding:10px; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#dc2626; font-weight:800; text-align:center;">❌ تم إلغاء هذه الطلبية</div>`
+                    : `<div class="track-steps">
+                        ${(tl.steps || []).map((st, idx) => `
+                            <div class="track-step ${st.done ? 'done' : ''} ${st.active ? 'active' : ''}">
+                                <div class="track-dot">${st.done ? '✓' : (idx + 1)}</div>
+                                <div>
+                                    <div style="font-weight:800; font-size:0.9rem; color:${st.done || st.active ? '#0f172a' : '#64748b'};">${st.label}</div>
+                                    <div style="font-size:0.74rem; color:#64748b;">${st.active ? 'المرحلة الحالية' : (st.done ? 'تمت بنجاح' : 'قيد الانتظار')}</div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>`;
+                const eventsHtml = events.slice().reverse().map(ev => `
+                    <div style="padding:8px 10px; border-radius:10px; background:#f8fafc; border:1px solid #e2e8f0; margin-top:6px;">
+                        <div style="font-weight:800; font-size:0.82rem; color:#0f766e;">${ev.status}</div>
+                        <div style="font-size:0.78rem; color:#334155;">${ev.note || ''}</div>
+                        <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">${String(ev.created_at || '').replace('T', ' ').slice(0, 16)}</div>
+                    </div>
+                `).join('');
+                body.innerHTML = `
+                    <div class="order-card" style="background:#f0fdfa; border-color:#99f6e4; margin-bottom:10px;">
+                        <div style="display:flex; justify-content:space-between; font-weight:900;">
+                            <span>الإجمالي: ${Number(o.total_amount || 0).toLocaleString('ar-EG')} ج.م</span>
+                            <span>${o.total_cartons || 0} كرتونة</span>
+                        </div>
+                        <div style="font-size:0.76rem; color:#0f766e; margin-top:3px;">${o.payment_method || ''} • ${o.zone_name || ''} • ${o.delivery_slot || ''}</div>
+                    </div>
+                    ${stepsHtml}
+                    <h4 style="font-weight:900; margin:12px 0 4px; font-size:0.88rem;">📋 سجل التحديثات</h4>
+                    ${eventsHtml}
+                `;
+            } catch (err) {
+                body.innerHTML = `<div class="empty" style="color:#dc2626;">❌ ${err.message}</div>`;
+            }
+        }
+
+        let _lastKnownNotifId = 0;
+        let _notifInitialized = false;
+        async function pollCustomerNotifications(showToastOnNew) {
+            if (!getCustomerToken()) return null;
+            try {
+                const seen = parseInt(localStorage.getItem('ikhlas_last_seen_notif_id') || '0', 10) || 0;
+                const res = await fetch(`/api/customer/notifications?since=${seen}`, { headers: getCustomerAuthHeaders() });
+                if (!res.ok) return null;
+                const data = await res.json();
+                const badge = document.getElementById('notifBadge');
+                if (badge) {
+                    const cnt = Number(data.unreadCount || 0);
+                    badge.textContent = cnt > 99 ? '99+' : String(cnt);
+                    badge.style.display = cnt > 0 ? 'flex' : 'none';
+                }
+                const latest = Number(data.latestId || 0);
+                if (_notifInitialized && showToastOnNew && latest > _lastKnownNotifId && Array.isArray(data.notifications) && data.notifications.length) {
+                    const newest = data.notifications[0];
+                    showStoreToast(`🔔 ${newest.message}`, 'success');
+                }
+                if (latest > _lastKnownNotifId) _lastKnownNotifId = latest;
+                _notifInitialized = true;
+                return data;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        async function openNotificationsModal() {
+            const modal = document.getElementById('notificationsModal');
+            const list = document.getElementById('notificationsList');
+            modal.style.display = 'flex';
+            if (!getCustomerToken()) {
+                list.innerHTML = `<div class="empty">سجّل بيانات محلك أو ادخل لمتابعة إشعارات طلباتك<br><button onclick="closeNotificationsModal(); openMerchantRegister();" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل / دخول التاجر</button></div>`;
+                return;
+            }
+            list.innerHTML = '<div class="empty">جاري تحميل الإشعارات...</div>';
+            const data = await pollCustomerNotifications(false);
+            const items = (data && Array.isArray(data.notifications)) ? data.notifications : [];
+            if (!items.length) {
+                list.innerHTML = '<div class="empty">لا توجد إشعارات حتى الآن</div>';
+                return;
+            }
+            if (data.latestId) {
+                localStorage.setItem('ikhlas_last_seen_notif_id', String(data.latestId));
+                const badge = document.getElementById('notifBadge');
+                if (badge) badge.style.display = 'none';
+            }
+            list.innerHTML = items.map(n => `
+                <div class="order-card" style="cursor:pointer;" onclick="closeNotificationsModal(); openOrderTracking(${n.order_id});">
+                    <div style="display:flex; justify-content:space-between; font-weight:800; font-size:0.84rem;">
+                        <span style="color:#0f766e;">${n.status}</span>
+                        <span style="color:#64748b; font-size:0.72rem;">#${n.order_number || n.order_id}</span>
+                    </div>
+                    <div style="font-size:0.8rem; color:#334155; margin-top:3px;">${n.message}</div>
+                    <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">${String(n.created_at || '').replace('T', ' ').slice(0, 16)}</div>
+                </div>
+            `).join('');
+        }
+
         document.getElementById('searchInput').addEventListener('input', renderProducts);
-        loadInitialData();
+        loadInitialData().then(() => {
+            pollCustomerNotifications(false);
+            setInterval(() => {
+                if (document.visibilityState === 'visible') pollCustomerNotifications(true);
+            }, 45000);
+        });
     </script>
 </body>
 </html>

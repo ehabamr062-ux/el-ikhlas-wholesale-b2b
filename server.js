@@ -422,6 +422,16 @@ function initDatabase() {
                 });
             });
 
+            // Create order_status_history table if not exists
+            db.run(`CREATE TABLE IF NOT EXISTS order_status_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL REFERENCES orders(id),
+                status TEXT NOT NULL,
+                note TEXT DEFAULT '',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`);
+            db.run("CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id)");
+
             // Create order_returns table if not exists
             db.run(`CREATE TABLE IF NOT EXISTS order_returns (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1863,6 +1873,9 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             };
         });
 
+        // تسجيل أول حدث في سجل تتبع الطلب بعد COMMIT
+        recordOrderStatusEvent(result.orderId, 'قيد التجهيز', `تم استلام الطلبية #${result.orderNum} وجاري تجهيزها بالمخزن`);
+
         // الرد وإرسال إشعار تليجرام بعد نجاح COMMIT فقط
         res.json({
             success: true,
@@ -1900,11 +1913,41 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
     }
 });
 
+// 8.9 مساعدات تسجيل وبناء خط زمني لتتبع الطلب
+function recordOrderStatusEvent(orderId, status, note) {
+    const cleanId = parseInt(orderId, 10);
+    if (isNaN(cleanId) || cleanId <= 0 || !status) return;
+    db.run(
+        "INSERT INTO order_status_history (order_id, status, note) VALUES (?, ?, ?)",
+        [cleanId, sanitizeText(status, 80), sanitizeText(note || '', 250)],
+        () => {}
+    );
+}
+
+function buildOrderTimeline(status) {
+    const st = String(status || 'قيد التجهيز');
+    const cancelled = st.includes('ملغ');
+    const step2 = !cancelled && (st.includes('تجهيز') || st.includes('توصيل') || st.includes('خرج') || st.includes('تسليم'));
+    const step3 = !cancelled && (st.includes('توصيل') || st.includes('خرج') || st.includes('تسليم'));
+    const step4 = !cancelled && st.includes('تسليم');
+    return {
+        cancelled,
+        currentStep: cancelled ? 0 : (step4 ? 4 : (step3 ? 3 : (step2 ? 2 : 1))),
+        steps: [
+            { key: 'received', label: 'تم استلام الطلب', done: true, active: !cancelled && !step2 },
+            { key: 'preparing', label: 'تجهيز بالمخزن', done: step2, active: !cancelled && step2 && !step3 },
+            { key: 'out_for_delivery', label: 'خرج للتوصيل', done: step3, active: !cancelled && step3 && !step4 },
+            { key: 'delivered', label: st.includes('مرتجع جزئي') ? 'تم التسليم (مرتجع جزئي)' : 'تم التسليم', done: step4, active: !cancelled && step4 }
+        ]
+    };
+}
+
 // 9. Update Order Status (محمي بصلاحيات الإدارة)
 app.put('/api/orders/:id/status', requireAdminAuth, (req, res) => {
     const id = parseInt(req.params.id, 10);
-    const { status } = req.body;
+    const { status, note } = req.body || {};
     const cleanStatus = sanitizeText(status, 50);
+    const cleanNote = sanitizeText(note || '', 200);
 
     if (isNaN(id) || id <= 0 || !cleanStatus) {
         return res.status(400).json({ error: 'بيانات غير صالحة' });
@@ -1912,6 +1955,8 @@ app.put('/api/orders/:id/status', requireAdminAuth, (req, res) => {
 
     db.run("UPDATE orders SET status = ? WHERE id = ?", [cleanStatus, id], function(err) {
         if (err) return res.status(500).json({ error: err.message });
+        if (this.changes === 0) return res.status(404).json({ error: 'الطلبية غير موجودة' });
+        recordOrderStatusEvent(id, cleanStatus, cleanNote || `تم تحديث حالة الطلبية إلى: ${cleanStatus}`);
         res.json({ success: true, message: `تم تحديث حالة الطلبية إلى: ${cleanStatus}` });
     });
 });
@@ -2108,6 +2153,104 @@ app.get('/api/customer/orders', requireCustomerAuth, (req, res) => {
             }
         );
     });
+});
+
+// 14.1.1 تتبع الطلب خطوة بخطوة للتاجر (محمي ومحصور بصاحب الطلب أو الإدارة)
+app.get('/api/customer/orders/:id/tracking', requireCustomerAuth, async (req, res) => {
+    const orderId = parseInt(req.params.id, 10);
+    if (isNaN(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: 'معرف الطلب غير صالح' });
+    }
+    try {
+        const order = await dbGetAsync(
+            `SELECT o.id, o.order_number, o.store_id, o.status, o.payment_method, o.delivery_slot,
+                    o.total_amount, o.total_cartons, o.returned_amount, o.created_at, o.delivered_at,
+                    z.name as zone_name
+             FROM orders o
+             LEFT JOIN zones z ON o.zone_id = z.id
+             WHERE o.id = ?`,
+            [orderId]
+        );
+        if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+        if (req.customer && order.store_id !== req.customer.storeId) {
+            return res.status(403).json({ error: 'غير مصرح: لا يمكنك تتبع طلب تاجر آخر' });
+        }
+
+        let events = await dbAllAsync(
+            "SELECT id, status, note, created_at FROM order_status_history WHERE order_id = ? ORDER BY id ASC",
+            [orderId]
+        );
+        if (!events || !events.length) {
+            events = [{
+                id: 0,
+                status: order.status || 'قيد التجهيز',
+                note: `الحالة الحالية للطلبية #${order.order_number || order.id}`,
+                created_at: order.delivered_at || order.created_at
+            }];
+        }
+
+        return res.json({
+            success: true,
+            order: {
+                id: order.id,
+                order_number: order.order_number,
+                status: order.status,
+                payment_method: order.payment_method,
+                delivery_slot: order.delivery_slot,
+                total_amount: order.total_amount,
+                total_cartons: order.total_cartons,
+                returned_amount: order.returned_amount || 0,
+                zone_name: order.zone_name || '',
+                created_at: order.created_at,
+                delivered_at: order.delivered_at || null
+            },
+            timeline: buildOrderTimeline(order.status),
+            events
+        });
+    } catch (err) {
+        console.error('[Order Tracking Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحميل تفاصيل تتبع الطلب حالياً' });
+    }
+});
+
+// 14.1.2 إشعارات التاجر بتغيرات حالة طلباته (محمي ومحصور بتاجر الجلسة)
+app.get('/api/customer/notifications', requireCustomerAuth, async (req, res) => {
+    const sinceId = Math.max(0, parseInt(req.query.since, 10) || 0);
+    try {
+        const whereSql = req.customer ? "o.store_id = ?" : "1=1";
+        const params = req.customer ? [req.customer.storeId] : [];
+        const rows = await dbAllAsync(
+            `SELECT h.id, h.order_id, h.status, h.note, h.created_at, o.order_number
+             FROM order_status_history h
+             JOIN orders o ON h.order_id = o.id
+             WHERE ${whereSql}
+             ORDER BY h.id DESC
+             LIMIT 25`,
+            params
+        );
+        const list = rows || [];
+        const unreadCount = sinceId > 0
+            ? list.filter(r => r.id > sinceId).length
+            : list.length;
+        const latestId = list.length ? list[0].id : 0;
+
+        return res.json({
+            success: true,
+            latestId,
+            unreadCount,
+            notifications: list.map(r => ({
+                id: r.id,
+                order_id: r.order_id,
+                order_number: r.order_number,
+                status: r.status,
+                message: r.note || `تم تحديث حالة الطلب #${r.order_number || r.order_id} إلى: ${r.status}`,
+                created_at: r.created_at
+            }))
+        });
+    } catch (err) {
+        console.error('[Customer Notifications Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحميل الإشعارات حالياً' });
+    }
 });
 
 // 14.2 سجل حركات المحفظة (محمي بتوكن التاجر الموثق أو الإدارة)
@@ -3993,6 +4136,14 @@ app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) =
                 warning: unlinkedWarning
             };
         });
+
+        recordOrderStatusEvent(
+            orderId,
+            result.status,
+            result.status.includes('مرتجع')
+                ? `تم تسليم الطلبية مع مرتجع جزئي بواسطة السائق (${req.driver.name})`
+                : `تم تسليم الطلبية بالكامل بواسطة السائق (${req.driver.name})`
+        );
 
         const baseMsg = `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${result.netProfit} ج.م`;
         res.json({

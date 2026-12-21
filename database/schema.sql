@@ -194,4 +194,15 @@ CREATE TABLE IF NOT EXISTS customer_otps (
     consumed INTEGER DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 13. سجل تتبع حالات الطلب وإشعارات التاجر
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    status TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id);
+
 CREATE INDEX IF NOT EXISTS idx_customer_otps_phone ON customer_otps(phone);
