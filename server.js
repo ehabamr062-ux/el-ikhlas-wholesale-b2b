@@ -906,10 +906,65 @@ app.get('/api/orders', requireAdminAuth, (req, res) => {
     });
 });
 
-// 8. Create New Wholesale Order (مؤمن ضد التلاعب بالأسعار والكميات السالبة وحقن XSS)
-app.post('/api/orders', (req, res) => {
-    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes } = req.body;
-    
+// مساعدات Promise و Transaction متسلسلة لضمان عدم تداخل المعاملات في SQLite
+function dbGetAsync(sql, params = []) {
+    return new Promise((resolve, reject) => {
+        db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+    });
+}
+
+function dbAllAsync(sql, params = []) {
+    return new Promise((resolve, reject) => {
+        db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+}
+
+function dbRunAsync(sql, params = []) {
+    return new Promise((resolve, reject) => {
+        db.run(sql, params, function(err) {
+            if (err) reject(err);
+            else resolve({ lastID: this.lastID, changes: this.changes });
+        });
+    });
+}
+
+let txQueue = Promise.resolve();
+function runInTransaction(work) {
+    const execute = async () => {
+        let started = false;
+        try {
+            await dbRunAsync('BEGIN IMMEDIATE');
+            started = true;
+            const result = await work();
+            await dbRunAsync('COMMIT');
+            return result;
+        } catch (err) {
+            if (started) {
+                try {
+                    await dbRunAsync('ROLLBACK');
+                } catch (rbErr) {
+                    console.error('[Transaction Rollback Error]', rbErr.message);
+                }
+            }
+            throw err;
+        }
+    };
+    const next = txQueue.then(execute, execute);
+    txQueue = next.catch(() => {});
+    return next;
+}
+
+class HttpError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+// 8. Create New Wholesale Order (مؤمن بـ SQLite Transaction كاملة + منع التلاعب بالأسعار والكميات)
+app.post('/api/orders', async (req, res) => {
+    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes } = req.body || {};
+
     if (!items || !Array.isArray(items) || !items.length) {
         return res.status(400).json({ error: "الطلبية فارغة، يرجى إضافة أصناف" });
     }
@@ -931,160 +986,200 @@ app.post('/api/orders', (req, res) => {
         return res.status(400).json({ error: "أصناف غير صالحة" });
     }
 
-    db.serialize(() => {
-        db.get("SELECT id FROM stores WHERE phone = ?", [safePhone], (err, storeRow) => {
-            if (err) return res.status(500).json({ error: err.message });
-            let storeId = storeRow ? storeRow.id : null;
-            
-            const proceedWithOrder = (sId) => {
-                const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-                const tempOrderNum = `TMP-${crypto.randomUUID()}`;
-                let orderNum = `IKH-${dateTag}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-                const placeholders = productIds.map(() => '?').join(',');
-                
-                // جلب الأسعار والتكلفة الحقيقية من قاعدة البيانات حصراً (منع التلاعب بالأسعار نهائياً)
-                db.all(`SELECT id, wholesale_price, cost_price, name FROM products WHERE id IN (${placeholders})`, productIds, (err, prodRows) => {
-                    if (err) return res.status(500).json({ error: err.message });
-                    const prodMap = {};
-                    (prodRows || []).forEach(p => {
-                        prodMap[p.id] = p;
-                    });
+    const isCredit = safeMethod === 'آجل' || (safeNotes && safeNotes.includes('طريقة الدفع: آجل'));
+    const isWallet = safeMethod === 'محفظة' || (safeNotes && safeNotes.includes('طريقة الدفع: محفظة'));
 
-                    let totalAmount = 0;
-                    let totalCost = 0;
-                    let totalCartons = 0;
-                    const validatedItems = [];
-
-                    for (const it of items) {
-                        const pid = parseInt(it.id, 10);
-                        const prod = prodMap[pid];
-                        if (!prod) continue;
-
-                        // حماية صارمة: الكمية بين 1 و 500 كرتونة كحد أقصى لكل صنف، ومنع القيم السالبة أو الصفرية
-                        const itQty = Math.max(1, Math.min(500, parseInt(it.quantity, 10) || 1));
-                        
-                        // السعر يعتمد 100% على قاعدة البيانات وليس على مدخلات العميل!
-                        const itPrice = parseFloat(prod.wholesale_price) || 0;
-                        const itCost = parseFloat(prod.cost_price) || (itPrice * 0.92);
-
-                        totalAmount += (itPrice * itQty);
-                        totalCost += (itCost * itQty);
-                        totalCartons += itQty;
-
-                        validatedItems.push({
-                            id: pid,
-                            name: prod.name || `صنف #${pid}`,
-                            qty: itQty,
-                            price: itPrice,
-                            cost: itCost,
-                            subtotal: itPrice * itQty
-                        });
-                    }
-
-                    if (!validatedItems.length) {
-                        return res.status(400).json({ error: "لا توجد أصناف صالحة مسجلة" });
-                    }
-
-                    // التحقق الصارم من سقف الآجل ورصيد المحفظة لمنع الديون المعدومة
-                    db.get("SELECT credit_limit, current_debt, wallet_balance, store_name FROM stores WHERE id = ?", [sId], (errStore, storeInfo) => {
-                        if (errStore) return res.status(500).json({ error: errStore.message });
-                        
-                        const creditLimit = storeInfo ? (parseFloat(storeInfo.credit_limit) || 0) : 0;
-                        const currentDebt = storeInfo ? (parseFloat(storeInfo.current_debt) || 0) : 0;
-                        const walletBal = storeInfo ? (parseFloat(storeInfo.wallet_balance) || 0) : 0;
-
-                        if (safeMethod === 'آجل' || (safeNotes && safeNotes.includes('طريقة الدفع: آجل'))) {
-                            if (creditLimit <= 0) {
-                                return res.status(400).json({ 
-                                    error: "عفواً، لم يتم اعتماد سقف تسهيلات آجل لهذا التاجر بعد. يُرجى اختيار السداد نقداً كاش أو مراجعة إدارة المخزن." 
-                                });
-                            }
-                            if ((currentDebt + totalAmount) > creditLimit) {
-                                const avail = Math.max(0, creditLimit - currentDebt);
-                                return res.status(400).json({ 
-                                    error: `عفواً، قيمة الطلبية (${totalAmount.toLocaleString('ar-EG')} ج.م) تتجاوز سقف الآجل المعتمد للمحل (${creditLimit.toLocaleString('ar-EG')} ج.م). المتاح المتبقي حالياً: (${avail.toLocaleString('ar-EG')} ج.م فقط). يُرجى سداد جزء من المديونية السابقة أولاً.` 
-                                });
-                            }
-                        } else if (safeMethod === 'محفظة' || (safeNotes && safeNotes.includes('طريقة الدفع: محفظة'))) {
-                            if (walletBal < totalAmount) {
-                                return res.status(400).json({ 
-                                    error: `رصيد المحفظة الحالي (${walletBal.toLocaleString('ar-EG')} ج.م) غير كافٍ لسداد الفاتورة (${totalAmount.toLocaleString('ar-EG')} ج.م).` 
-                                });
-                            }
-                        }
-
-                        const netProfit = Math.max(0, totalAmount - totalCost);
-                        const insertOrderSql = `INSERT INTO orders 
-                            (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, driver_notes)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?)`;
-
-                        db.run(insertOrderSql, [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeNotes], function(err) {
-                            if (err) return res.status(500).json({ error: err.message });
-                            const orderId = this.lastID;
-                            orderNum = `IKH-${dateTag}-${String(orderId).padStart(4, '0')}`;
-                            db.run("UPDATE orders SET order_number = ? WHERE id = ?", [orderNum, orderId]);
-
-                        const itemStmt = db.prepare(`INSERT INTO order_items (order_id, product_id, quantity_cartons, unit_price, unit_cost, subtotal) VALUES (?, ?, ?, ?, ?, ?)`);
-                        validatedItems.forEach(it => {
-                            itemStmt.run(orderId, it.id, it.qty, it.price, it.cost, it.subtotal);
-                            db.run("UPDATE products SET stock_cartons = MAX(0, stock_cartons - ?) WHERE id = ?", [it.qty, it.id]);
-                        });
-                        itemStmt.finalize(() => {
-                            db.run("UPDATE stores SET achieved_target_cartons = achieved_target_cartons + ? WHERE id = ?", [totalCartons, sId]);
-
-                            if (safeMethod === 'آجل' || (safeNotes && safeNotes.includes('طريقة الدفع: آجل'))) {
-                                db.run("UPDATE stores SET current_debt = current_debt + ? WHERE id = ?", [totalAmount, sId]);
-                            } else if (safeMethod === 'محفظة' || (safeNotes && safeNotes.includes('طريقة الدفع: محفظة'))) {
-                                db.run("UPDATE stores SET wallet_balance = MAX(0, wallet_balance - ?) WHERE id = ?", [totalAmount, sId]);
-                                db.run("INSERT INTO wallet_transactions (store_id, type, amount, description) VALUES (?, 'سداد فاتورة', ?, ?)",
-                                    [sId, totalAmount, `سداد فاتورة طلبية رقم ${orderNum}`]);
-                            }
-
-                            res.json({
-                                success: true,
-                                orderId: orderId,
-                                orderNumber: orderNum,
-                                totalAmount: totalAmount,
-                                totalCartons: totalCartons,
-                                totalCost: totalCost,
-                                netProfit: netProfit,
-                                paymentMethod: safeMethod,
-                                message: `تم تسجيل الطلبية بنجاح بالمخزن بطريقة سداد (${safeMethod})!`
-                            });
-
-                            const itemsText = validatedItems.map(it => `• ${it.name} × ${it.qty} كرتونة (${it.subtotal} ج.م)`).join('\n');
-                            notifyTelegramText(
-                                `<b>🛒 طلبية جملة جديدة وصلت المخزن!</b>\n` +
-                                `━━━━━━━━━━━━━━\n` +
-                                `• <b>رقم الطلب:</b> <code>${orderNum}</code>\n` +
-                                `• <b>المحل:</b> ${safeStoreName}\n` +
-                                `• <b>الموبايل:</b> <code>${safePhone || 'غير مسجل'}</code>\n` +
-                                `• <b>العنوان:</b> ${safeAddress}\n` +
-                                `• <b>إجمالي الكراتين:</b> ${totalCartons} كرتونة\n` +
-                                `• <b>الإجمالي:</b> <b>${totalAmount.toLocaleString('ar-EG')} ج.م</b> (${safeMethod})\n` +
-                                `━━━━━━━━━━━━━━\n${itemsText}`
-                            );
-                        });
-                    });
-                });
-            });
-        };
-
+    try {
+        const result = await runInTransaction(async () => {
+            // 1. تحديد التاجر أو إنشاؤه داخل نفس المعاملة حتى يُلغى إن فشل الطلب
+            let sId = null;
             if (explicitStoreId && explicitStoreId > 0) {
-                proceedWithOrder(explicitStoreId);
-            } else if (!storeId) {
-                db.run("INSERT INTO stores (store_name, owner_name, phone, zone_id, address_details, credit_limit) VALUES (?, ?, ?, ?, ?, 0.0)",
-                    [safeStoreName, safeStoreName, safePhone, cleanZoneId, safeAddress],
-                    function(err) {
-                        if (err) return res.status(500).json({ error: err.message });
-                        proceedWithOrder(this.lastID);
-                    }
-                );
+                sId = explicitStoreId;
             } else {
-                proceedWithOrder(storeId);
+                const storeRow = await dbGetAsync("SELECT id FROM stores WHERE phone = ?", [safePhone]);
+                if (storeRow) {
+                    sId = storeRow.id;
+                } else {
+                    const insStore = await dbRunAsync(
+                        "INSERT INTO stores (store_name, owner_name, phone, zone_id, address_details, credit_limit) VALUES (?, ?, ?, ?, ?, 0.0)",
+                        [safeStoreName, safeStoreName, safePhone, cleanZoneId, safeAddress]
+                    );
+                    sId = insStore.lastID;
+                }
             }
+
+            // 2. جلب الأسعار والتكلفة الحقيقية من قاعدة البيانات حصراً (منع التلاعب بالأسعار)
+            const placeholders = productIds.map(() => '?').join(',');
+            const prodRows = await dbAllAsync(
+                `SELECT id, wholesale_price, cost_price, name FROM products WHERE id IN (${placeholders})`,
+                productIds
+            );
+            const prodMap = {};
+            prodRows.forEach(p => { prodMap[p.id] = p; });
+
+            let totalAmount = 0;
+            let totalCost = 0;
+            let totalCartons = 0;
+            const validatedItems = [];
+
+            for (const it of items) {
+                const pid = parseInt(it.id, 10);
+                const prod = prodMap[pid];
+                if (!prod) continue;
+
+                // حماية صارمة: الكمية بين 1 و 500 كرتونة لكل صنف
+                const itQty = Math.max(1, Math.min(500, parseInt(it.quantity, 10) || 1));
+                const itPrice = parseFloat(prod.wholesale_price) || 0;
+                const itCost = parseFloat(prod.cost_price) || (itPrice * 0.92);
+
+                totalAmount += (itPrice * itQty);
+                totalCost += (itCost * itQty);
+                totalCartons += itQty;
+
+                validatedItems.push({
+                    id: pid,
+                    name: prod.name || `صنف #${pid}`,
+                    qty: itQty,
+                    price: itPrice,
+                    cost: itCost,
+                    subtotal: itPrice * itQty
+                });
+            }
+
+            if (!validatedItems.length) {
+                throw new HttpError(400, "لا توجد أصناف صالحة مسجلة");
+            }
+
+            // 3. التحقق الصارم من وجود التاجر وسقف الآجل ورصيد المحفظة داخل قفل BEGIN IMMEDIATE
+            const storeInfo = await dbGetAsync(
+                "SELECT credit_limit, current_debt, wallet_balance, store_name FROM stores WHERE id = ?",
+                [sId]
+            );
+            if (!storeInfo) {
+                throw new HttpError(404, "بيانات التاجر غير موجودة");
+            }
+
+            const creditLimit = parseFloat(storeInfo.credit_limit) || 0;
+            const currentDebt = parseFloat(storeInfo.current_debt) || 0;
+            const walletBal = parseFloat(storeInfo.wallet_balance) || 0;
+
+            if (isCredit) {
+                if (creditLimit <= 0) {
+                    throw new HttpError(400, "عفواً، لم يتم اعتماد سقف تسهيلات آجل لهذا التاجر بعد. يُرجى اختيار السداد نقداً كاش أو مراجعة إدارة المخزن.");
+                }
+                if ((currentDebt + totalAmount) > creditLimit) {
+                    const avail = Math.max(0, creditLimit - currentDebt);
+                    throw new HttpError(400, `عفواً، قيمة الطلبية (${totalAmount.toLocaleString('ar-EG')} ج.م) تتجاوز سقف الآجل المعتمد للمحل (${creditLimit.toLocaleString('ar-EG')} ج.م). المتاح المتبقي حالياً: (${avail.toLocaleString('ar-EG')} ج.م فقط). يُرجى سداد جزء من المديونية السابقة أولاً.`);
+                }
+            } else if (isWallet) {
+                if (walletBal < totalAmount) {
+                    throw new HttpError(400, `رصيد المحفظة الحالي (${walletBal.toLocaleString('ar-EG')} ج.م) غير كافٍ لسداد الفاتورة (${totalAmount.toLocaleString('ar-EG')} ج.م).`);
+                }
+            }
+
+            // 4. إنشاء الطلب وتعيين الرقم التسلسلي الفريد IKH-YYYYMMDD-0001
+            const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            const tempOrderNum = `TMP-${crypto.randomUUID()}`;
+            const netProfit = Math.max(0, totalAmount - totalCost);
+
+            const insOrder = await dbRunAsync(
+                `INSERT INTO orders
+                 (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, driver_notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?)`,
+                [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeNotes]
+            );
+            const orderId = insOrder.lastID;
+            const orderNum = `IKH-${dateTag}-${String(orderId).padStart(4, '0')}`;
+
+            const updNum = await dbRunAsync("UPDATE orders SET order_number = ? WHERE id = ?", [orderNum, orderId]);
+            if (updNum.changes !== 1) throw new Error('تعذر تحديث رقم الفاتورة');
+
+            // 5. تسجيل أصناف الفاتورة وخصم المخزون لكل صنف داخل نفس المعاملة
+            for (const it of validatedItems) {
+                await dbRunAsync(
+                    "INSERT INTO order_items (order_id, product_id, quantity_cartons, unit_price, unit_cost, subtotal) VALUES (?, ?, ?, ?, ?, ?)",
+                    [orderId, it.id, it.qty, it.price, it.cost, it.subtotal]
+                );
+                const updStock = await dbRunAsync(
+                    "UPDATE products SET stock_cartons = MAX(0, stock_cartons - ?) WHERE id = ?",
+                    [it.qty, it.id]
+                );
+                if (updStock.changes !== 1) throw new Error(`تعذر خصم المخزون للصنف #${it.id}`);
+            }
+
+            // 6. تحديث تارجت الكراتين للتاجر
+            const updTarget = await dbRunAsync(
+                "UPDATE stores SET achieved_target_cartons = achieved_target_cartons + ? WHERE id = ?",
+                [totalCartons, sId]
+            );
+            if (updTarget.changes !== 1) throw new Error('تعذر تحديث تارجت التاجر');
+
+            // 7. تحديث الآجل أو المحفظة وسجل حركات المحفظة بشكل ذري ومشروط
+            if (isCredit) {
+                const updDebt = await dbRunAsync(
+                    "UPDATE stores SET current_debt = current_debt + ? WHERE id = ? AND (current_debt + ?) <= credit_limit",
+                    [totalAmount, sId, totalAmount]
+                );
+                if (updDebt.changes !== 1) {
+                    throw new HttpError(400, 'تجاوز سقف الآجل المعتمد للتاجر أثناء تنفيذ العملية');
+                }
+            } else if (isWallet) {
+                const updWallet = await dbRunAsync(
+                    "UPDATE stores SET wallet_balance = wallet_balance - ? WHERE id = ? AND wallet_balance >= ?",
+                    [totalAmount, sId, totalAmount]
+                );
+                if (updWallet.changes !== 1) {
+                    throw new HttpError(400, 'رصيد المحفظة غير كافٍ أثناء تنفيذ العملية');
+                }
+                await dbRunAsync(
+                    "INSERT INTO wallet_transactions (store_id, type, amount, description) VALUES (?, 'سداد فاتورة', ?, ?)",
+                    [sId, totalAmount, `سداد فاتورة طلبية رقم ${orderNum}`]
+                );
+            }
+
+            return {
+                orderId,
+                orderNum,
+                totalAmount,
+                totalCartons,
+                totalCost,
+                netProfit,
+                validatedItems
+            };
         });
-    });
+
+        // الرد وإرسال إشعار تليجرام بعد نجاح COMMIT فقط
+        res.json({
+            success: true,
+            orderId: result.orderId,
+            orderNumber: result.orderNum,
+            totalAmount: result.totalAmount,
+            totalCartons: result.totalCartons,
+            totalCost: result.totalCost,
+            netProfit: result.netProfit,
+            paymentMethod: safeMethod,
+            message: `تم تسجيل الطلبية بنجاح بالمخزن بطريقة سداد (${safeMethod})!`
+        });
+
+        const itemsText = result.validatedItems.map(it => `• ${it.name} × ${it.qty} كرتونة (${it.subtotal} ج.م)`).join('\n');
+        notifyTelegramText(
+            `<b>🛒 طلبية جملة جديدة وصلت المخزن!</b>\n` +
+            `━━━━━━━━━━━━━━\n` +
+            `• <b>رقم الطلب:</b> <code>${result.orderNum}</code>\n` +
+            `• <b>المحل:</b> ${safeStoreName}\n` +
+            `• <b>الموبايل:</b> <code>${safePhone || 'غير مسجل'}</code>\n` +
+            `• <b>العنوان:</b> ${safeAddress}\n` +
+            `• <b>إجمالي الكراتين:</b> ${result.totalCartons} كرتونة\n` +
+            `• <b>الإجمالي:</b> <b>${result.totalAmount.toLocaleString('ar-EG')} ج.م</b> (${safeMethod})\n` +
+            `━━━━━━━━━━━━━━\n${itemsText}`
+        );
+    } catch (err) {
+        if (err instanceof HttpError) {
+            return res.status(err.status).json({ error: err.message });
+        }
+        console.error('[POST /api/orders Rolled Back]', err.message);
+        return res.status(500).json({ error: 'تعذر تسجيل الطلبية وتم التراجع عن كافة التغييرات لحماية البيانات' });
+    }
 });
 
 // 9. Update Order Status (محمي بصلاحيات الإدارة)
