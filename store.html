@@ -1151,10 +1151,12 @@
                             <div style="font-weight:900; color:#92400e; margin-bottom:4px;">🔥 ${o.title || o.name || 'عرض خاص'}</div>
                             <div style="font-size:0.84rem; color:#78350f;">${o.description || o.subtitle || ''}</div>
                             ${o.discount_text ? `<div style="display:inline-block; margin-top:6px; padding:2px 8px; border-radius:6px; background:#f59e0b; color:#fff; font-size:0.74rem; font-weight:900;">${o.discount_text}</div>` : ''}
+                            ${o.ends_at ? `<div class="offer-countdown" data-ends-at="${o.ends_at}" style="margin-top:7px; font-size:0.8rem; font-weight:900; color:#dc2626;">⏳ ${offerCountdownText(o.ends_at)}</div>` : ''}
                         </div>
                     `).join('');
                 }
                 box.innerHTML = html || '<div class="empty">لا توجد عروض نشطة حالياً، تابعنا باستمرار!</div>';
+            startOfferCountdowns();
             } catch (e) {
                 box.innerHTML = '<div class="empty">تعذر تحميل العروض</div>';
             }
@@ -1495,6 +1497,7 @@
                         <div style="font-weight:900; font-size:0.88rem; color:#0f766e;">${totalSpent.toLocaleString('ar-EG')} ج.م</div>
                     </div>
                 </div>
+                ${orders.some(o => Array.isArray(o.items) && o.items.length && !String(o.status||'').includes('ملغ')) ? `<button type="button" onclick="reorderLast()" style="width:100%; padding:12px; border:none; border-radius:12px; background:linear-gradient(135deg,#0f766e,#14b8a6); color:#fff; font-weight:900; font-size:0.95rem; cursor:pointer; margin-bottom:10px;">🔄 اطلب نفس آخر طلبية</button>` : ''}
                 <div style="display:flex; gap:6px; overflow-x:auto; margin-bottom:10px; scrollbar-width:none;">
                     ${pills.map(p => `<button type="button" onclick="setOrdersFilter('${p.k}')" style="white-space:nowrap; padding:6px 12px; border-radius:999px; border:1px solid ${_ordersFilter===p.k?'var(--brand)':'var(--border)'}; background:${_ordersFilter===p.k?'var(--brand)':'#fff'}; color:${_ordersFilter===p.k?'#fff':'#334155'}; font-size:0.78rem; font-weight:800; cursor:pointer;">${p.l}</button>`).join('')}
                 </div>
@@ -1539,6 +1542,17 @@
                         ${items.length ? `<button type="button" onclick="toggleOrderItems(${idx})" style="flex:1; padding:8px; border:1px solid #cbd5e1; border-radius:9px; background:#fff; color:#334155; font-weight:800; font-size:0.78rem; cursor:pointer;">📄 الأصناف</button>` : ''}
                         ${items.length ? `<button type="button" onclick="reorder(${idx})" style="flex:1; padding:8px; border:1px solid #99f6e4; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.78rem; cursor:pointer;">🔄 إعادة طلب</button>` : ''}
                     </div>
+                    ${s4 ? (o.rating ? `<div style="margin-top:9px; font-size:0.8rem; font-weight:800; color:#b45309;">تقييمك للتوصيل: ${'★'.repeat(Number(o.rating))}${'☆'.repeat(5-Number(o.rating))}${o.rating_note ? ` • ${o.rating_note}` : ''}</div>` : `
+                    <div style="margin-top:10px; padding:9px 10px; border:1px dashed #f59e0b; border-radius:10px; background:#fffbeb;">
+                        <div style="font-size:0.8rem; font-weight:900; color:#92400e; margin-bottom:5px;">⭐ قيّم التوصيل</div>
+                        <div id="rateStars_${o.id}" style="display:flex; gap:4px; font-size:1.5rem; line-height:1;">
+                            ${[1,2,3,4,5].map(n => `<button type="button" onclick="pickRating(${o.id},${n})" style="border:none; background:none; cursor:pointer; color:#d6d3d1; padding:2px;">★</button>`).join('')}
+                        </div>
+                        <div style="display:flex; gap:6px; margin-top:7px;">
+                            <input id="rateNote_${o.id}" type="text" placeholder="ملاحظة (اختياري)" style="flex:1; padding:8px; border:1px solid #e2e8f0; border-radius:8px; font-size:0.8rem;">
+                            <button type="button" onclick="submitRating(${o.id})" style="padding:8px 14px; border:none; border-radius:8px; background:#f59e0b; color:#fff; font-weight:900; cursor:pointer;">إرسال</button>
+                        </div>
+                    </div>`) : ''}
                 </div>`;
             }).join('');
         }
@@ -1602,7 +1616,7 @@
                             <div style="font-weight:900; color:#dc2626;">${Number(s.current_debt || 0).toLocaleString('ar-EG')} ج.م</div>
                         </div>
                     </div>
-                    ${Number(s.credit_limit || 0) > 0 ? `<div style="font-size:0.76rem; color:#475569; margin-top:7px; text-align:center; font-weight:700;">الحد الائتماني المعتمد: ${Number(s.credit_limit).toLocaleString('ar-EG')} ج.م</div>` : ''}
+                    ${Number(s.credit_limit || 0) > 0 ? `<div style="font-size:0.76rem; color:#475569; margin-top:7px; text-align:center; font-weight:700;">الحد الائتماني المعتمد: ${Number(s.credit_limit).toLocaleString('ar-EG')} ج.م${s.credit_due_date ? ` • أقرب موعد سداد: ${String(s.credit_due_date).slice(0,10)}` : ''}</div>` : (s.credit_due_date ? `<div style="font-size:0.76rem; color:#475569; margin-top:7px; text-align:center; font-weight:700;">أقرب موعد سداد: ${String(s.credit_due_date).slice(0,10)}</div>` : '')}
                     ${Number(s.monthly_target_cartons || 0) > 0 ? `
                     <div style="margin-top:12px;">
                         <div style="display:flex; justify-content:space-between; font-size:0.78rem; font-weight:800; margin-bottom:4px;">
@@ -1643,6 +1657,9 @@
                             </div>
                         </div>
                         ${financeCards}
+                        <button type="button" onclick="saveStoreLocation()" style="width:100%; margin-top:12px; padding:11px; border:none; border-radius:11px; background:#0f172a; color:#fff; font-weight:900; cursor:pointer;">📍 ${s.lat && s.lng ? 'تحديث موقع محلي على الخريطة' : 'حدد موقع محلي على الخريطة'}</button>
+                        ${s.lat && s.lng ? `<div style="font-size:0.74rem; color:#0f766e; font-weight:800; text-align:center; margin-top:6px;">✅ موقع محلك محفوظ، السائق يقدر يوصلك بالاتجاهات</div>` : `<div style="font-size:0.74rem; color:#64748b; text-align:center; margin-top:6px;">اضغط وانت في المحل عشان السائق يوصلك من غير مكالمات</div>`}
+                        <button type="button" onclick="reorderLastFromProfile()" style="width:100%; margin-top:9px; padding:11px; border:1px solid #99f6e4; border-radius:11px; background:#f0fdfa; color:#0f766e; font-weight:900; cursor:pointer;">🔄 اطلب نفس آخر طلبية</button>
                     </div>
                     <div style="display:flex; justify-content:space-between; align-items:center; margin:12px 0 8px;">
                         <h4 style="font-weight:900;">📒 كشف الحساب</h4>
@@ -1760,6 +1777,95 @@
             } catch (_) {
                 box.innerHTML = '';
             }
+        }
+
+        function offerCountdownText(endsAt) {
+            const diff = new Date(endsAt).getTime() - Date.now();
+            if (!isFinite(diff) || diff <= 0) return 'انتهى العرض';
+            const totalSec = Math.floor(diff / 1000);
+            const d = Math.floor(totalSec / 86400);
+            const h = Math.floor((totalSec % 86400) / 3600);
+            const m = Math.floor((totalSec % 3600) / 60);
+            const sec = totalSec % 60;
+            return 'ينتهي بعد ' + (d > 0 ? `${d} يوم و` : '') + `${h} ساعة و${m} دقيقة و${sec} ثانية`;
+        }
+        let _offerTimer = null;
+        function startOfferCountdowns() {
+            if (_offerTimer) clearInterval(_offerTimer);
+            const tick = () => {
+                let alive = false;
+                document.querySelectorAll('.offer-countdown').forEach(el => {
+                    const endsAt = el.getAttribute('data-ends-at');
+                    if (new Date(endsAt).getTime() <= Date.now()) {
+                        const card = el.closest('.offer-card');
+                        if (card) card.remove();
+                    } else {
+                        alive = true;
+                        el.textContent = '⏳ ' + offerCountdownText(endsAt);
+                    }
+                });
+                if (!alive && _offerTimer) { clearInterval(_offerTimer); _offerTimer = null; }
+            };
+            tick();
+            _offerTimer = setInterval(tick, 1000);
+        }
+
+        function reorderLast() {
+            const orders = window._lastOrders || [];
+            const idx = orders.findIndex(o => Array.isArray(o.items) && o.items.length && !String(o.status || '').includes('ملغ'));
+            if (idx < 0) { showStoreToast('لا توجد طلبية سابقة لإعادتها', 'error'); return; }
+            reorder(idx);
+        }
+        async function reorderLastFromProfile() {
+            if (!(window._lastOrders || []).length) {
+                try {
+                    const res = await fetch('/api/customer/orders', { headers: getCustomerAuthHeaders() });
+                    if (res.ok) window._lastOrders = await res.json();
+                } catch (_) {}
+            }
+            reorderLast();
+        }
+
+        function saveStoreLocation() {
+            if (!navigator.geolocation) { showStoreToast('جهازك لا يدعم تحديد الموقع', 'error'); return; }
+            showStoreToast('جاري تحديد موقع محلك...', '');
+            navigator.geolocation.getCurrentPosition(async pos => {
+                try {
+                    const res = await fetch('/api/customer/location', {
+                        method: 'PUT',
+                        headers: getCustomerAuthHeaders(),
+                        body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.error || 'تعذر حفظ الموقع');
+                    showStoreToast('✅ ' + (data.message || 'تم حفظ موقع محلك'), 'success');
+                    loadCustomerProfile();
+                } catch (e) { showStoreToast('❌ ' + e.message, 'error'); }
+            }, () => showStoreToast('لم نتمكن من تحديد الموقع، فعّل GPS واسمح للمتصفح بالموقع وانت في المحل', 'error'),
+            { enableHighAccuracy: true, timeout: 15000 });
+        }
+
+        const _pickedRatings = {};
+        function pickRating(orderId, n) {
+            _pickedRatings[orderId] = n;
+            const box = document.getElementById('rateStars_' + orderId);
+            if (box) Array.from(box.children).forEach((b, i) => { b.style.color = i < n ? '#f59e0b' : '#d6d3d1'; });
+        }
+        async function submitRating(orderId) {
+            const rating = _pickedRatings[orderId];
+            if (!rating) { showStoreToast('اختار عدد النجوم الأول', 'error'); return; }
+            const noteEl = document.getElementById('rateNote_' + orderId);
+            try {
+                const res = await fetch(`/api/customer/orders/${orderId}/rating`, {
+                    method: 'POST',
+                    headers: getCustomerAuthHeaders(),
+                    body: JSON.stringify({ rating, note: noteEl ? noteEl.value.trim() : '' })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'تعذر حفظ التقييم');
+                showStoreToast('⭐ ' + (data.message || 'شكراً لتقييمك'), 'success');
+                loadMyOrders();
+            } catch (e) { showStoreToast('❌ ' + e.message, 'error'); }
         }
 
         function reorder(idx) {

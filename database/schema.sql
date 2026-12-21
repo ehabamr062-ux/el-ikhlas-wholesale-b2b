@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS stores (
     target_bonus_description TEXT DEFAULT '',
     is_verified INTEGER DEFAULT 1,
     pin_hash TEXT DEFAULT '',
+    lat REAL,
+    lng REAL,
+    credit_due_date TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -78,6 +81,9 @@ CREATE TABLE IF NOT EXISTS orders (
     delivery_slot TEXT,                      -- الفترة المسائية، الفترة الصباحية
     driver_notes TEXT,
     delivered_at DATETIME,
+    rating INTEGER,
+    rating_note TEXT DEFAULT '',
+    rated_at DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -145,6 +151,7 @@ CREATE TABLE IF NOT EXISTS offers (
     category_name TEXT,
     banner_color TEXT DEFAULT '#1E3A8A',
     is_active INTEGER DEFAULT 1,
+    ends_at DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 

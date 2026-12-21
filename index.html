@@ -1202,6 +1202,14 @@
                     </div>
                 </div>
 
+                <div id="adminReportsBox" style="margin:14px 0; padding:14px; border:1px solid #99f6e4; border-radius:14px; background:#f0fdfa;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <strong style="font-size:1rem;">📊 تقارير الإدارة وتنبيه قرب النفاد</strong>
+                        <button class="btn-action" onclick="loadAdminReports()" style="padding:6px 14px;">تحديث التقارير</button>
+                    </div>
+                    <div id="adminReportsContent" style="margin-top:10px; font-size:0.88rem;">جاري تحميل التقارير...</div>
+                </div>
+
                 <!-- ألسنة التحليلات الذكية (شرائح العملاء - منتجات بطيئة - اشتريت معاً) -->
                 <div class="analysis-tabs-bar">
                     <button class="analysis-tab-btn active" id="tabBtn-segments" onclick="switchAnalysisTab('segments', this)">
@@ -1882,6 +1890,7 @@
                             <input type="text" id="newOfferDiscount" class="form-input" placeholder="نص الخصم (مثال: خصم 20 ج)">
                             <input type="text" id="newOfferSubtitle" class="form-input" placeholder="تفاصيل إضافية">
                             <button class="btn-action" onclick="addAdminOffer()"><i class="fa-solid fa-plus"></i> نشر العرض</button>
+                            <label style="font-size:0.8rem; font-weight:800;">ينتهي العرض في (اختياري): <input type="datetime-local" id="newOfferEndsAt" class="form-input" style="margin-top:4px;"></label>
                         </div>
                     </div>
                 </div>
@@ -2752,6 +2761,12 @@
                         <input type="number" id="editCustTarget" class="form-input">
                     </div>
                     <div class="form-group">
+                        <label class="form-label">موعد سداد الآجل:</label>
+                        <input type="date" id="editCustDueDate" class="form-input">
+                    </div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="form-group">
                         <label class="form-label">كلمة مرور التاجر الجديدة:</label>
                         <input type="text" id="editCustPassword" class="form-input" placeholder="كلمة سر جديدة">
                     </div>
@@ -3563,6 +3578,7 @@
             loadStats();
             loadAdminCoupons();
             loadAdminOffers();
+            loadAdminReports();
             loadAdminCustomers();
             loadCategoriesList();
             loadSubcategoriesList();
@@ -4380,11 +4396,43 @@ ${itemsText}
             });
         }
 
+        async function loadAdminReports() {
+            const box = document.getElementById('adminReportsContent');
+            if (!box) return;
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/reports/summary`, { headers: getAdminAuthHeaders() });
+                const r = await res.json();
+                if (!res.ok) throw new Error(r.error || 'تعذر تحميل التقارير');
+                const money = v => `${Number(v || 0).toLocaleString('ar-EG')} ج.م`;
+                const low = (r.low_stock && r.low_stock.products) || [];
+                const debtors = r.top_debtors || [];
+                const overdue = r.overdue_debtors || [];
+                box.innerHTML = `
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; text-align:center;">
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><div style="font-size:0.72rem; color:#64748b;">مبيعات اليوم</div><b>${money(r.today.sales)}</b><div style="font-size:0.72rem;">ربح ${money(r.today.profit)} • ${r.today.orders_count} طلب</div></div>
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><div style="font-size:0.72rem; color:#64748b;">مبيعات الشهر</div><b>${money(r.month.sales)}</b><div style="font-size:0.72rem;">ربح ${money(r.month.profit)} • ${r.month.orders_count} طلب</div></div>
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><div style="font-size:0.72rem; color:#64748b;">أكثر منتج</div><b>${r.top_product ? escapeHtml(r.top_product.name) : '-'}</b><div style="font-size:0.72rem;">${r.top_product ? r.top_product.total_qty + ' كرتونة' : ''}</div></div>
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><div style="font-size:0.72rem; color:#64748b;">أكثر منطقة</div><b>${r.top_zone && r.top_zone.name ? escapeHtml(r.top_zone.name) : '-'}</b><div style="font-size:0.72rem;">${r.top_zone ? money(r.top_zone.sales) : ''}</div></div>
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><div style="font-size:0.72rem; color:#64748b;">متوسط تقييم التوصيل</div><b>⭐ ${Number(r.avg_rating || 0).toLocaleString('ar-EG')}</b><div style="font-size:0.72rem;">${r.ratings_count || 0} تقييم</div></div>
+                    </div>
+                    <div style="margin-top:10px; padding:10px; border-radius:10px; background:${low.length ? '#fef2f2' : '#fff'}; border:1px solid ${low.length ? '#fecaca' : '#e2e8f0'};">
+                        <strong>${low.length ? '⚠️ قرب نفاد المخزون' : '✅ المخزون مطمئن'} (الحد ${r.low_stock ? r.low_stock.threshold : 5} كرتونة):</strong>
+                        ${low.length ? low.map(p => `<div style="display:flex; justify-content:space-between; padding:3px 0;"><span>${escapeHtml(p.name)}${p.brand ? ' • ' + escapeHtml(p.brand) : ''}</span><b style="color:#dc2626;">${p.stock_cartons} كرتونة</b></div>`).join('') : ' لا توجد أصناف تحت الحد'}
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:8px; margin-top:8px;">
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><strong>أعلى مديونية:</strong>${debtors.length ? debtors.map(d => `<div style="display:flex; justify-content:space-between; padding:3px 0;"><span>${escapeHtml(d.store_name)}${d.credit_due_date ? ` (سداد ${String(d.credit_due_date).slice(0,10)})` : ''}</span><b style="color:#dc2626;">${money(d.current_debt)}</b></div>`).join('') : '<div>لا مديونيات</div>'}</div>
+                        <div style="background:#fff; padding:10px; border-radius:10px;"><strong>ديون متأخرة عن موعد السداد:</strong>${overdue.length ? overdue.map(d => `<div style="display:flex; justify-content:space-between; padding:3px 0;"><span>${escapeHtml(d.store_name)} (كان ${String(d.credit_due_date).slice(0,10)})</span><b style="color:#dc2626;">${money(d.current_debt)}</b></div>`).join('') : '<div>لا ديون متأخرة 🎉</div>'}</div>
+                    </div>`;
+            } catch (e) {
+                box.innerHTML = 'تعذر تحميل التقارير: ' + escapeHtml(e.message);
+            }
+        }
+
         async function loadAdminOffers() {
             const tbody = document.getElementById('offersTableBody');
             if (!tbody) return;
             try {
-                const res = await fetch(`${API_BASE}/api/offers`);
+                const res = await fetch(`${API_BASE}/api/admin/offers`, { headers: getAdminAuthHeaders() });
                 const offers = await res.json();
                 if (!offers.length) {
                     tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--slate-400);">لا توجد بنرات عروض حالياً</td></tr>';
@@ -4394,7 +4442,7 @@ ${itemsText}
                     <tr>
                         <td><strong>${escapeHtml(o.title)}</strong></td>
                         <td><span style="background:var(--brand-green-light); color:var(--brand-green-dark); padding:2px 8px; border-radius:12px; font-weight:bold;">${escapeHtml(o.discount_text || '-')}</span></td>
-                        <td><small>${escapeHtml(o.subtitle || '-')}</small></td>
+                        <td><small>${escapeHtml(o.subtitle || '-')}${o.ends_at ? `<br><span style="color:#dc2626; font-weight:800;">ينتهي: ${String(o.ends_at).slice(0,16).replace('T',' ')}</span>` : ''}</small></td>
                         <td><button onclick="deleteAdminOffer(${o.id})" style="padding:4px 10px; background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; cursor:pointer;"><i class="fa-solid fa-trash"></i> حذف</button></td>
                     </tr>
                 `).join('');
@@ -4405,6 +4453,8 @@ ${itemsText}
             const title = document.getElementById('newOfferTitle').value.trim();
             const discount_text = document.getElementById('newOfferDiscount').value.trim();
             const subtitle = document.getElementById('newOfferSubtitle').value.trim();
+            const endsAtEl = document.getElementById('newOfferEndsAt');
+            const ends_at = endsAtEl && endsAtEl.value ? new Date(endsAtEl.value).toISOString() : null;
 
             if (!title) {
                 alert('يرجى إدخال عنوان العرض');
@@ -4415,12 +4465,13 @@ ${itemsText}
                 await fetch(`${API_BASE}/api/admin/offers`, {
                     method: 'POST',
                     headers: getAdminAuthHeaders(),
-                    body: JSON.stringify({ title, discount_text, subtitle })
+                    body: JSON.stringify({ title, discount_text, subtitle, ends_at })
                 });
                 alert('تم نشر بنر العرض بنجاح');
                 document.getElementById('newOfferTitle').value = '';
                 document.getElementById('newOfferDiscount').value = '';
                 document.getElementById('newOfferSubtitle').value = '';
+                if (endsAtEl) endsAtEl.value = '';
                 loadAdminOffers();
             } catch (_) {}
         }
@@ -4484,7 +4535,7 @@ ${itemsText}
             }
             tbody.innerHTML = list.map(s => `
                 <tr>
-                    <td><strong>${escapeHtml(s.store_name)}</strong><br><small style="color:var(--slate-400);">${escapeHtml(s.owner_name)}</small></td>
+                    <td><strong>${escapeHtml(s.store_name)}</strong><br><small style="color:var(--slate-400);">${escapeHtml(s.owner_name)}</small>${s.lat && s.lng ? `<br><a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}" target="_blank" rel="noopener" style="font-size:0.72rem; font-weight:800; color:#0f766e;">📍 اتجاهات للمحل</a>` : ''}${s.credit_due_date ? `<br><small style="color:#b45309; font-weight:800;">موعد السداد: ${String(s.credit_due_date).slice(0,10)}</small>` : ''}</td>
                     <td>
                         ${escapeHtml(s.phone)}
                         <br><small style="display:inline-block; margin-top:2px; padding:1px 6px; border-radius:999px; font-weight:800; font-size:0.7rem; background:${s.has_pin ? '#dcfce7' : '#fef3c7'}; color:${s.has_pin ? '#166534' : '#92400e'};">${s.has_pin ? 'PIN مفعّل' : 'بدون PIN'}</small>
@@ -6111,6 +6162,8 @@ ${itemsText}
             document.getElementById('editCustWallet').value = wallet;
             document.getElementById('editCustTarget').value = target;
             document.getElementById('editCustPassword').value = '';
+            const _cust = (cachedCustomers || []).find(c => String(c.id) === String(id));
+            document.getElementById('editCustDueDate').value = _cust && _cust.credit_due_date ? String(_cust.credit_due_date).slice(0, 10) : '';
             document.getElementById('editCustomerModal').style.display = 'flex';
         }
 
@@ -6119,13 +6172,14 @@ ${itemsText}
             const credit_limit = parseFloat(document.getElementById('editCustCredit').value) || 0;
             const wallet_balance = parseFloat(document.getElementById('editCustWallet').value) || 0;
             const target_cartons = parseInt(document.getElementById('editCustTarget').value, 10) || 0;
+            const credit_due_date = document.getElementById('editCustDueDate').value || null;
             const newPassword = document.getElementById('editCustPassword').value.trim();
 
             try {
                 await fetch(`${API_BASE}/api/admin/customers/${id}/credit`, {
                     method: 'PUT',
                     headers: getAdminAuthHeaders(),
-                    body: JSON.stringify({ credit_limit, wallet_balance, target_cartons })
+                    body: JSON.stringify({ credit_limit, wallet_balance, target_cartons, credit_due_date })
                 });
 
                 if (newPassword) {

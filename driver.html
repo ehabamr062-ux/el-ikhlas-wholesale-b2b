@@ -1003,10 +1003,9 @@
                                     <i class="fa-solid fa-phone"></i>
                                     اتصال بالبقال (${escapeHtml(order.store_phone)})
                                 </a>
-                                <button class="btn-contact btn-nav" onclick="openGoogleMaps('${rawAddressParam}')">
-                                    <i class="fa-solid fa-location-arrow"></i>
-                                    خريطة المحل
-                                </button>
+                                ${order.store_lat && order.store_lng
+                                    ? `<a class="btn-contact btn-nav" style="text-decoration:none; text-align:center;" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${order.store_lat},${order.store_lng}"><i class="fa-solid fa-location-arrow"></i> اتجاهات للمحل 📍</a>`
+                                    : `<button class="btn-contact btn-nav" onclick="openGoogleMaps('${rawAddressParam}')"><i class="fa-solid fa-location-arrow"></i> خريطة المحل</button>`}
                             </div>
 
                             <div class="items-section">

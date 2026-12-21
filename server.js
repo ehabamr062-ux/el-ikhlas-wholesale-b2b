@@ -412,7 +412,14 @@ function initDatabase() {
             "ALTER TABLE tricycle_runs ADD COLUMN last_gps_update DATETIME",
             "ALTER TABLE tricycle_runs ADD COLUMN opened_at DATETIME",
             "ALTER TABLE tricycle_runs ADD COLUMN closed_at DATETIME",
-            "ALTER TABLE tricycle_runs ADD COLUMN closing_notes TEXT"
+            "ALTER TABLE tricycle_runs ADD COLUMN closing_notes TEXT",
+            "ALTER TABLE stores ADD COLUMN lat REAL",
+            "ALTER TABLE stores ADD COLUMN lng REAL",
+            "ALTER TABLE stores ADD COLUMN credit_due_date TEXT",
+            "ALTER TABLE orders ADD COLUMN rating INTEGER",
+            "ALTER TABLE orders ADD COLUMN rating_note TEXT DEFAULT ''",
+            "ALTER TABLE orders ADD COLUMN rated_at DATETIME",
+            "ALTER TABLE offers ADD COLUMN ends_at DATETIME"
         ];
 
         db.serialize(() => {
@@ -2092,7 +2099,7 @@ app.post('/api/coupons/validate', checkCouponRateLimit, (req, res) => {
 
 // 13. جلب العروض الأسبوعية (Offers API)
 app.get('/api/offers', (req, res) => {
-    db.all("SELECT * FROM offers WHERE is_active = 1", (err, rows) => {
+    db.all("SELECT * FROM offers WHERE is_active = 1 AND (ends_at IS NULL OR ends_at = '' OR datetime(ends_at) > datetime('now')) ORDER BY id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
@@ -2138,6 +2145,9 @@ app.get(['/api/customer/profile', '/api/user/profile'], requireCustomerAuth, (re
             achieved_target_cartons: achievedCartons,
             target_progress: targetProgress,
             target_bonus_description: store.target_bonus_description || '',
+            lat: store.lat ?? null,
+            lng: store.lng ?? null,
+            credit_due_date: store.credit_due_date || null,
             version: '1.0.0'
         });
     });
@@ -2324,12 +2334,12 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
     try {
         const store = req.customer
             ? await dbGetAsync(
-                "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons FROM stores WHERE id = ?",
+                "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date FROM stores WHERE id = ?",
                 [req.customer.storeId]
             )
             : (requestedPhone
                 ? await dbGetAsync(
-                    "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons FROM stores WHERE phone = ?",
+                    "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date FROM stores WHERE phone = ?",
                     [requestedPhone]
                 )
                 : null);
@@ -2371,7 +2381,10 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
             address_details: store.address_details || '',
             total_orders_count: (orders || []).length,
             active_orders_count: activeOrdersCount,
-            total_spent: Math.round(totalSpent * 100) / 100
+            total_spent: Math.round(totalSpent * 100) / 100,
+            lat: store.lat ?? null,
+            lng: store.lng ?? null,
+            credit_due_date: store.credit_due_date || null
         };
 
         if (isVerified) {
@@ -2385,6 +2398,7 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
             summary.credit_limit = creditLimit;
             summary.current_debt = currentDebt;
             summary.available_credit = Math.max(0, Math.round((creditLimit - currentDebt) * 100) / 100);
+            summary.credit_due_date = store.credit_due_date || null;
             summary.monthly_target_cartons = monthlyTarget;
             summary.achieved_target_cartons = achievedTarget;
             summary.target_progress = monthlyTarget > 0 ? Math.min(1, achievedTarget / monthlyTarget) : 0;
@@ -2417,6 +2431,125 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
     } catch (err) {
         console.error('[Customer Statement Error]', err.message);
         return res.status(500).json({ error: 'تعذر تحميل كشف الحساب حالياً' });
+    }
+});
+
+
+// حفظ موقع محل التاجر على الخريطة (محصور بصاحب الحساب)
+app.put('/api/customer/location', requireCustomerAuth, async (req, res) => {
+    if (!req.customer) return res.status(403).json({ error: 'غير مصرح: تسجيل دخول التاجر مطلوب' });
+    const lat = parseFloat(req.body && req.body.lat);
+    const lng = parseFloat(req.body && req.body.lng);
+    if (!isFinite(lat) || !isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return res.status(400).json({ error: 'إحداثيات الموقع غير صحيحة' });
+    }
+    try {
+        await dbRunAsync("UPDATE stores SET lat = ?, lng = ? WHERE id = ?", [lat, lng, req.customer.storeId]);
+        return res.json({ success: true, lat, lng, message: 'تم حفظ موقع محلك بنجاح، السائق هيوصلك بالاتجاهات' });
+    } catch (err) {
+        return res.status(500).json({ error: 'تعذر حفظ الموقع حالياً' });
+    }
+});
+
+// تقييم التوصيل: طلب التاجر نفسه، مسلم، مرة واحدة فقط
+app.post('/api/customer/orders/:id/rating', requireCustomerAuth, async (req, res) => {
+    if (!req.customer) return res.status(403).json({ error: 'غير مصرح: تسجيل دخول التاجر مطلوب' });
+    const orderId = parseInt(req.params.id, 10);
+    const rating = parseInt(req.body && req.body.rating, 10);
+    const note = sanitizeText((req.body && req.body.note) || '', 300);
+    if (!orderId || isNaN(rating) || rating < 1 || rating > 5) {
+        return res.status(400).json({ error: 'التقييم لازم يكون من 1 إلى 5 نجوم' });
+    }
+    try {
+        const order = await dbGetAsync("SELECT id, store_id, status, rating FROM orders WHERE id = ?", [orderId]);
+        if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+        if (Number(order.store_id) !== Number(req.customer.storeId)) {
+            return res.status(403).json({ error: 'غير مصرح: لا يمكنك تقييم طلب تاجر آخر' });
+        }
+        if (!String(order.status || '').includes('تسليم')) {
+            return res.status(400).json({ error: 'التقييم متاح بعد تسليم الطلب فقط' });
+        }
+        if (order.rating) return res.status(409).json({ error: 'تم تقييم هذا الطلب من قبل' });
+        const upd = await dbRunAsync(
+            "UPDATE orders SET rating = ?, rating_note = ?, rated_at = CURRENT_TIMESTAMP WHERE id = ? AND store_id = ? AND rating IS NULL",
+            [rating, note, orderId, req.customer.storeId]
+        );
+        if (!upd || !upd.changes) return res.status(409).json({ error: 'تم تقييم هذا الطلب من قبل' });
+        return res.json({ success: true, rating, message: 'شكراً لتقييمك، وصل للإدارة' });
+    } catch (err) {
+        return res.status(500).json({ error: 'تعذر حفظ التقييم حالياً' });
+    }
+});
+
+// تنبيه قرب نفاد المخزون للإدارة
+app.get('/api/admin/low-stock', requireAdminAuth, (req, res) => {
+    const threshold = Math.max(0, parseInt(req.query.threshold, 10) || 5);
+    db.all(
+        "SELECT id, name, brand, stock_cartons, wholesale_price FROM products WHERE stock_cartons <= ? ORDER BY stock_cartons ASC, name ASC",
+        [threshold],
+        (err, rows) => {
+            if (err) return res.status(500).json({ error: err.message });
+            res.json({ threshold, count: (rows || []).length, products: rows || [] });
+        }
+    );
+});
+
+// تقارير الإدارة: مبيعات وأرباح اليوم والشهر، الأكثر مبيعاً، أكثر منطقة، أعلى مديونية، متوسط التقييم
+app.get('/api/admin/reports/summary', requireAdminAuth, async (req, res) => {
+    try {
+        const notCancelled = "status NOT LIKE '%ملغ%'";
+        const today = await dbGetAsync(
+            `SELECT COALESCE(SUM(total_amount - COALESCE(returned_amount,0)),0) AS sales,
+                    COALESCE(SUM(net_profit),0) AS profit, COUNT(*) AS orders_count
+             FROM orders WHERE ${notCancelled} AND date(created_at) = date('now','localtime')`);
+        const month = await dbGetAsync(
+            `SELECT COALESCE(SUM(total_amount - COALESCE(returned_amount,0)),0) AS sales,
+                    COALESCE(SUM(net_profit),0) AS profit, COUNT(*) AS orders_count
+             FROM orders WHERE ${notCancelled} AND strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')`);
+        const topProduct = await dbGetAsync(
+            `SELECT p.id, p.name, SUM(oi.quantity_cartons) AS total_qty, SUM(oi.subtotal) AS total_sales
+             FROM order_items oi JOIN products p ON p.id = oi.product_id
+             JOIN orders o ON o.id = oi.order_id
+             WHERE o.${notCancelled}
+             GROUP BY p.id ORDER BY total_qty DESC LIMIT 1`);
+        const topZone = await dbGetAsync(
+            `SELECT z.id, z.name, COUNT(o.id) AS orders_count,
+                    COALESCE(SUM(o.total_amount - COALESCE(o.returned_amount,0)),0) AS sales
+             FROM orders o LEFT JOIN zones z ON z.id = o.zone_id
+             WHERE o.${notCancelled}
+             GROUP BY z.id ORDER BY sales DESC LIMIT 1`);
+        const topDebtors = await dbAllAsync(
+            `SELECT id, store_name, owner_name, phone, current_debt, credit_limit, credit_due_date
+             FROM stores WHERE COALESCE(current_debt,0) > 0
+             ORDER BY current_debt DESC LIMIT 5`);
+        const overdueDebtors = await dbAllAsync(
+            `SELECT id, store_name, owner_name, phone, current_debt, credit_due_date
+             FROM stores WHERE COALESCE(current_debt,0) > 0
+               AND credit_due_date IS NOT NULL AND credit_due_date != ''
+               AND date(credit_due_date) < date('now','localtime')
+             ORDER BY credit_due_date ASC LIMIT 10`);
+        const ratingRow = await dbGetAsync(
+            "SELECT COALESCE(AVG(rating),0) AS avg_rating, COUNT(rating) AS ratings_count FROM orders WHERE rating IS NOT NULL");
+        const threshold = Math.max(0, parseInt(req.query.threshold, 10) || 5);
+        const lowStock = await dbAllAsync(
+            "SELECT id, name, brand, stock_cartons FROM products WHERE stock_cartons <= ? ORDER BY stock_cartons ASC LIMIT 20",
+            [threshold]);
+        const round2 = v => Math.round((parseFloat(v) || 0) * 100) / 100;
+        return res.json({
+            success: true,
+            today: { sales: round2(today.sales), profit: round2(today.profit), orders_count: today.orders_count || 0 },
+            month: { sales: round2(month.sales), profit: round2(month.profit), orders_count: month.orders_count || 0 },
+            top_product: topProduct || null,
+            top_zone: topZone || null,
+            top_debtors: topDebtors || [],
+            overdue_debtors: overdueDebtors || [],
+            avg_rating: round2(ratingRow.avg_rating),
+            ratings_count: ratingRow.ratings_count || 0,
+            low_stock: { threshold, products: lowStock || [] }
+        });
+    } catch (err) {
+        console.error('[Admin Reports Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحميل التقارير حالياً' });
     }
 });
 
@@ -2684,14 +2817,22 @@ app.delete('/api/admin/coupons/:id', requireAdminAuth, (req, res) => {
     });
 });
 
+app.get('/api/admin/offers', requireAdminAuth, (req, res) => {
+    db.all("SELECT * FROM offers ORDER BY id DESC", (err, rows) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json(rows || []);
+    });
+});
+
 // 14.5 إضافة عرض ترويجي أسبوعي جديد من لوحة الإدارة (محمي)
 app.post('/api/admin/offers', requireAdminAuth, (req, res) => {
-    const { title, subtitle, discount_text, category_name, banner_color } = req.body;
+    const { title, subtitle, discount_text, category_name, banner_color, ends_at } = req.body;
     const cleanTitle = sanitizeText(title, 100);
     if (!cleanTitle) return res.status(400).json({ error: 'عنوان العرض مطلوب' });
-    const sql = `INSERT INTO offers (title, subtitle, discount_text, category_name, banner_color, is_active)
-                 VALUES (?, ?, ?, ?, ?, 1)`;
-    db.run(sql, [cleanTitle, sanitizeText(subtitle, 150), sanitizeText(discount_text, 50), sanitizeText(category_name, 50) || 'عام', banner_color || '#1E3A8A'], function(err) {
+    const cleanEndsAt = ends_at && !isNaN(Date.parse(ends_at)) ? new Date(ends_at).toISOString() : null;
+    const sql = `INSERT INTO offers (title, subtitle, discount_text, category_name, banner_color, is_active, ends_at)
+                 VALUES (?, ?, ?, ?, ?, 1, ?)`;
+    db.run(sql, [cleanTitle, sanitizeText(subtitle, 150), sanitizeText(discount_text, 50), sanitizeText(category_name, 50) || 'عام', banner_color || '#1E3A8A', cleanEndsAt], function(err) {
         if (err) return res.status(500).json({ error: err.message });
         res.json({ success: true, id: this.lastID, message: 'تم نشر العرض بنجاح ويظهر الآن في تبويب العروض بالتطبيق!' });
     });
@@ -2712,16 +2853,18 @@ app.put('/api/admin/customers/:id/credit', requireAdminAuth, (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
-    const { credit_limit, wallet_balance, target_cartons } = req.body;
+    const { credit_limit, wallet_balance, target_cartons, credit_due_date } = req.body;
     const sql = `UPDATE stores SET 
         credit_limit = COALESCE(?, credit_limit),
         wallet_balance = COALESCE(?, wallet_balance),
-        monthly_target_cartons = COALESCE(?, monthly_target_cartons)
+        monthly_target_cartons = COALESCE(?, monthly_target_cartons),
+        credit_due_date = COALESCE(?, credit_due_date)
         WHERE id = ?`;
     db.run(sql, [
         credit_limit !== undefined ? parseFloat(credit_limit) : null,
         wallet_balance !== undefined ? parseFloat(wallet_balance) : null,
         target_cartons !== undefined ? parseInt(target_cartons, 10) : null,
+        credit_due_date !== undefined ? (credit_due_date || null) : null,
         id
     ], function(err) {
         if (err) return res.status(500).json({ error: err.message });
@@ -3709,7 +3852,7 @@ app.get('/api/categories/expanded', (req, res) => {
 // 17.1 جلب طلبيات التروسيكل مع تفاصيل البضاعة والمرتجعات السابقة (محمي بصلاحية السائق أو المدير)
 app.get('/api/driver/orders', requireDriverAuth, (req, res) => {
     const sql = `
-        SELECT o.*, z.name as zone_name, s.store_name, s.owner_name, s.phone as store_phone, s.address_details, s.landmark
+        SELECT o.*, z.name as zone_name, s.store_name, s.owner_name, s.phone as store_phone, s.address_details, s.landmark, s.lat as store_lat, s.lng as store_lng
         FROM orders o
         JOIN stores s ON o.store_id = s.id
         LEFT JOIN zones z ON o.zone_id = z.id
