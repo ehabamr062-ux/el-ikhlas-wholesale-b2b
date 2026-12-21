@@ -15,13 +15,102 @@ const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
 const DRIVER_PIN = process.env.DRIVER_PIN || '1234';
 const TOKEN_SECRET = process.env.TOKEN_SECRET || crypto.randomBytes(32).toString('hex');
-const ADMIN_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 أيام
-const DRIVER_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;      // 24 ساعة
+const ADMIN_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;     // 7 أيام
+const DRIVER_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;        // 24 ساعة
+const CUSTOMER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 يوماً
+const OTP_TTL_MS = 5 * 60 * 1000;                       // 5 دقائق
+const OTP_MAX_ATTEMPTS = 5;
+
+// إعدادات مزود WhatsApp Business API عبر متغيرات البيئة فقط (لا توجد مفاتيح ثابتة بالكود)
+const WA_API_TOKEN = process.env.WA_API_TOKEN || '';
+const WA_PHONE_NUMBER_ID = process.env.WA_PHONE_NUMBER_ID || '';
+const WA_API_VERSION = process.env.WA_API_VERSION || 'v21.0';
+const WA_API_URL = process.env.WA_API_URL || '';
+const WA_OTP_TEMPLATE_NAME = process.env.WA_OTP_TEMPLATE_NAME || '';
+const WA_TEMPLATE_LANG = process.env.WA_TEMPLATE_LANG || 'ar';
+
+function isWhatsAppProviderConfigured() {
+    const token = process.env.WA_API_TOKEN || WA_API_TOKEN;
+    const phoneId = process.env.WA_PHONE_NUMBER_ID || WA_PHONE_NUMBER_ID;
+    const customUrl = process.env.WA_API_URL || WA_API_URL;
+    return Boolean(token && (customUrl || phoneId));
+}
+
+function normalizePhone(raw) {
+    let digits = String(raw || '').trim().replace(/[^\d]/g, '');
+    if (digits.startsWith('0020')) digits = '0' + digits.slice(4);
+    else if (digits.startsWith('20') && digits.length === 12) digits = '0' + digits.slice(2);
+    return digits;
+}
+
+function toWhatsAppRecipient(normalizedPhone) {
+    if (normalizedPhone.startsWith('0') && normalizedPhone.length === 11) {
+        return '20' + normalizedPhone.slice(1);
+    }
+    return normalizedPhone;
+}
+
+function hashOtp(phone, code) {
+    return crypto.createHmac('sha256', TOKEN_SECRET).update(`${phone}:${code}`).digest('hex');
+}
+
+async function sendWhatsAppOtp(normalizedPhone, code) {
+    const token = process.env.WA_API_TOKEN || WA_API_TOKEN;
+    const phoneId = process.env.WA_PHONE_NUMBER_ID || WA_PHONE_NUMBER_ID;
+    const apiVersion = process.env.WA_API_VERSION || WA_API_VERSION;
+    const customUrl = process.env.WA_API_URL || WA_API_URL;
+    const templateName = process.env.WA_OTP_TEMPLATE_NAME || WA_OTP_TEMPLATE_NAME;
+    const templateLang = process.env.WA_TEMPLATE_LANG || WA_TEMPLATE_LANG;
+
+    if (!token || (!customUrl && !phoneId)) {
+        return { ok: false, notConfigured: true, error: 'مزود WhatsApp Business API غير مضبوط' };
+    }
+
+    const endpoint = customUrl || `https://graph.facebook.com/${apiVersion}/${phoneId}/messages`;
+    const recipient = toWhatsAppRecipient(normalizedPhone);
+    const body = templateName
+        ? {
+            messaging_product: 'whatsapp',
+            to: recipient,
+            type: 'template',
+            template: {
+                name: templateName,
+                language: { code: templateLang },
+                components: [
+                    { type: 'body', parameters: [{ type: 'text', text: code }] },
+                    { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] }
+                ]
+            }
+        }
+        : {
+            messaging_product: 'whatsapp',
+            to: recipient,
+            type: 'text',
+            text: {
+                body: `كود التحقق الخاص بك في منظومة الإخلاص للجملة والتوزيع هو: ${code}\nصالح لمدة 5 دقائق. لا تشاركه مع أي شخص.`
+            }
+        };
+
+    const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        return { ok: false, error: errText || `HTTP ${res.status}` };
+    }
+    return { ok: true };
+}
 
 if (IS_PROD) {
     if (!process.env.ADMIN_PASS) console.warn('⚠️ [SECURITY] ADMIN_PASS غير مضبوط في متغيرات البيئة — يرجى تغييره فوراً!');
     if (!process.env.DRIVER_PIN) console.warn('⚠️ [SECURITY] DRIVER_PIN غير مضبوط في متغيرات البيئة — يرجى تغييره فوراً!');
     if (!process.env.TOKEN_SECRET) console.warn('⚠️ [SECURITY] TOKEN_SECRET غير مضبوط — سيتم إنهاء الجلسات عند إعادة تشغيل السيرفر.');
+    if (!isWhatsAppProviderConfigured()) console.warn('⚠️ [WHATSAPP] متغيرات WA_API_TOKEN / WA_PHONE_NUMBER_ID غير مضبوطة — دخول التجار عبر واتساب متوقف لحين الربط.');
 }
 
 // مقارنة آمنة ضد هجمات التوقيت (Timing-Safe Compare)
@@ -397,6 +486,18 @@ function initDatabase() {
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`, (err) => {});
 
+            // 14. جدول رموز التحقق المؤقتة لدخول التجار عبر واتساب (تخزين مشفر HMAC فقط)
+            db.run(`CREATE TABLE IF NOT EXISTS customer_otps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                phone TEXT NOT NULL,
+                otp_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                attempts INTEGER DEFAULT 0,
+                consumed INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`, (err) => {});
+            db.run(`CREATE INDEX IF NOT EXISTS idx_customer_otps_phone ON customer_otps(phone)`, (err) => {});
+
             // Set realistic cost_price for existing catalog products
             db.run("UPDATE products SET cost_price = 545 WHERE id = 1 AND (cost_price IS NULL OR cost_price = 0)", (err) => {});
             db.run("UPDATE products SET cost_price = 598 WHERE id = 2 AND (cost_price IS NULL OR cost_price = 0)", (err) => {});
@@ -702,28 +803,243 @@ app.post('/api/driver/verify', (req, res) => {
     return res.status(401).json({ valid: false });
 });
 
-// 0.2 Customer Phone Auth & Store Lookup
-app.post('/api/auth/phone-login', (req, res) => {
-    const { phone } = req.body;
-    if (!phone) return res.status(400).json({ success: false, error: 'رقم الهاتف مطلوب' });
-    const cleanPhone = phone.trim();
+// 0.2 Customer WhatsApp OTP Auth & requireCustomerAuth Middleware
+const otpRequestAttemptsByIp = new Map();
+const otpRequestAttemptsByPhone = new Map();
+const otpVerifyAttemptsByIp = new Map();
 
-    db.get("SELECT * FROM stores WHERE phone = ?", [cleanPhone], (err, store) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (store) {
-            return res.json({
-                success: true,
-                exists: true,
-                store: store,
-                message: `مرحباً بعودتك يا ${store.owner_name} (${store.store_name})!`
-            });
-        } else {
-            return res.json({
-                success: true,
-                exists: false,
-                message: 'رقم الهاتف جديد، مرحباً بك في عائلة تجار الإخلاص'
+function checkRateBucket(map, key, maxCount, windowMs) {
+    const now = Date.now();
+    const rec = map.get(key) || { count: 0, resetTime: now + windowMs };
+    if (now > rec.resetTime) {
+        rec.count = 0;
+        rec.resetTime = now + windowMs;
+    }
+    if (rec.count >= maxCount) {
+        const retryMinutes = Math.max(1, Math.ceil((rec.resetTime - now) / 60000));
+        return { allowed: false, retryMinutes };
+    }
+    rec.count += 1;
+    map.set(key, rec);
+    return { allowed: true };
+}
+
+function requireCustomerAuth(req, res, next) {
+    const token = extractBearerToken(req);
+    if (!token) {
+        return res.status(401).json({ success: false, error: 'غير مصرح: يرجى تسجيل الدخول برقم الموبايل وكود واتساب أولاً' });
+    }
+    const payload = verifySignedToken(token);
+    if (payload && payload.role === 'customer' && payload.storeId) {
+        req.customer = payload;
+        return next();
+    }
+    if (payload && payload.role === 'admin') {
+        req.admin = payload;
+        return next();
+    }
+    return res.status(403).json({ success: false, error: 'جلسة التاجر غير صالحة أو منتهية، يرجى إعادة تسجيل الدخول بكود واتساب' });
+}
+
+app.post('/api/customer/auth/request-otp', async (req, res) => {
+    const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const rawPhone = (req.body && req.body.phone) || '';
+    const phone = normalizePhone(rawPhone);
+
+    if (!phone || phone.length < 10 || phone.length > 15) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال رقم موبايل صحيح' });
+    }
+
+    if (!isWhatsAppProviderConfigured()) {
+        return res.status(503).json({
+            success: false,
+            error: 'خدمة إرسال كود واتساب غير مفعّلة حالياً على السيرفر. يرجى ضبط متغيرات WhatsApp Business API أولاً.'
+        });
+    }
+
+    const ipLimit = checkRateBucket(otpRequestAttemptsByIp, ip, 10, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم تجاوز الحد المسموح لطلب أكواد التحقق. يرجى الانتظار ${ipLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    const phoneLimit = checkRateBucket(otpRequestAttemptsByPhone, phone, 3, 10 * 60 * 1000);
+    if (!phoneLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم إرسال الحد الأقصى من الأكواد لهذا الرقم. يرجى الانتظار ${phoneLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    const code = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = hashOtp(phone, code);
+    const expiresAt = Date.now() + OTP_TTL_MS;
+
+    try {
+        await dbRunAsync("UPDATE customer_otps SET consumed = 1 WHERE phone = ? AND consumed = 0", [phone]);
+        const ins = await dbRunAsync(
+            "INSERT INTO customer_otps (phone, otp_hash, expires_at, attempts, consumed) VALUES (?, ?, ?, 0, 0)",
+            [phone, otpHash, expiresAt]
+        );
+
+        const waResult = await sendWhatsAppOtp(phone, code);
+        if (!waResult.ok) {
+            await dbRunAsync("DELETE FROM customer_otps WHERE id = ?", [ins.lastID]);
+            console.error('[WhatsApp OTP Send Error]', waResult.error);
+            if (waResult.notConfigured) {
+                return res.status(503).json({
+                    success: false,
+                    error: 'خدمة إرسال كود واتساب غير مفعّلة حالياً على السيرفر.'
+                });
+            }
+            return res.status(502).json({
+                success: false,
+                error: 'تعذر إرسال كود التحقق عبر واتساب حالياً، يرجى المحاولة بعد قليل'
             });
         }
+
+        return res.json({
+            success: true,
+            expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+            message: 'تم إرسال كود التحقق عبر واتساب (صالح لمدة 5 دقائق)'
+        });
+    } catch (err) {
+        console.error('[OTP Request Error]', err.message);
+        return res.status(500).json({ success: false, error: 'تعذر إنشاء كود التحقق حالياً' });
+    }
+});
+
+app.post('/api/customer/auth/verify-otp', async (req, res) => {
+    const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const ipLimit = checkRateBucket(otpVerifyAttemptsByIp, ip, 10, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم تجاوز الحد المسموح لمحاولات التحقق. يرجى الانتظار ${ipLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    const phone = normalizePhone((req.body && req.body.phone) || '');
+    const code = String((req.body && req.body.code) || '').trim();
+    const storeNameInput = sanitizeText((req.body && req.body.store_name) || '', 100);
+
+    if (!phone || phone.length < 10 || !/^\d{6}$/.test(code)) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال رقم موبايل صحيح وكود تحقق مكون من 6 أرقام' });
+    }
+
+    try {
+        const otpRow = await dbGetAsync(
+            "SELECT * FROM customer_otps WHERE phone = ? AND consumed = 0 ORDER BY id DESC LIMIT 1",
+            [phone]
+        );
+        if (!otpRow) {
+            return res.status(401).json({ success: false, error: 'لا يوجد كود تحقق نشط لهذا الرقم، اطلب كوداً جديداً' });
+        }
+        if (Date.now() > otpRow.expires_at) {
+            await dbRunAsync("UPDATE customer_otps SET consumed = 1 WHERE id = ?", [otpRow.id]);
+            return res.status(401).json({ success: false, error: 'انتهت صلاحية كود التحقق (5 دقائق)، يرجى طلب كود جديد' });
+        }
+        if (otpRow.attempts >= OTP_MAX_ATTEMPTS) {
+            await dbRunAsync("UPDATE customer_otps SET consumed = 1 WHERE id = ?", [otpRow.id]);
+            return res.status(429).json({ success: false, error: 'تم استنفاد محاولات التحقق لهذا الكود، يرجى طلب كود جديد' });
+        }
+
+        const expectedHash = hashOtp(phone, code);
+        if (!safeEqual(expectedHash, otpRow.otp_hash)) {
+            const nextAttempts = (otpRow.attempts || 0) + 1;
+            const lockFlag = nextAttempts >= OTP_MAX_ATTEMPTS ? 1 : 0;
+            await dbRunAsync(
+                "UPDATE customer_otps SET attempts = ?, consumed = CASE WHEN ? = 1 THEN 1 ELSE consumed END WHERE id = ?",
+                [nextAttempts, lockFlag, otpRow.id]
+            );
+            const remaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
+            return res.status(401).json({
+                success: false,
+                error: remaining > 0
+                    ? `كود التحقق غير صحيح (متبقي ${remaining} محاولات)`
+                    : 'تم إيقاف الكود بعد 5 محاولات خاطئة، يرجى طلب كود جديد'
+            });
+        }
+
+        const store = await runInTransaction(async () => {
+            const consume = await dbRunAsync(
+                "UPDATE customer_otps SET consumed = 1 WHERE id = ? AND consumed = 0",
+                [otpRow.id]
+            );
+            if (consume.changes !== 1) {
+                throw new HttpError(401, 'تم استخدام كود التحقق مسبقاً، يرجى طلب كود جديد');
+            }
+            let st = await dbGetAsync("SELECT * FROM stores WHERE phone = ?", [phone]);
+            if (!st) {
+                const defaultName = storeNameInput || 'سوبرماركت جديد';
+                const ins = await dbRunAsync(
+                    "INSERT INTO stores (store_name, owner_name, phone, zone_id, address_details, credit_limit, monthly_target_cartons, achieved_target_cartons) VALUES (?, ?, ?, 1, '', 0.0, 0, 0)",
+                    [defaultName, defaultName, phone]
+                );
+                st = await dbGetAsync("SELECT * FROM stores WHERE id = ?", [ins.lastID]);
+            }
+            return st;
+        });
+
+        const token = createSignedToken({
+            sub: `store:${store.id}`,
+            role: 'customer',
+            storeId: store.id,
+            phone: store.phone,
+            storeName: store.store_name
+        }, CUSTOMER_TOKEN_TTL_MS);
+
+        return res.json({
+            success: true,
+            token,
+            customer: {
+                id: store.id,
+                phone: store.phone,
+                store_name: store.store_name,
+                owner_name: store.owner_name,
+                zone_id: store.zone_id,
+                address_details: store.address_details || ''
+            },
+            message: 'تم التحقق وتسجيل الدخول بنجاح!'
+        });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ success: false, error: err.message });
+        console.error('[OTP Verify Error]', err.message);
+        return res.status(500).json({ success: false, error: 'تعذر التحقق من الكود حالياً' });
+    }
+});
+
+app.post('/api/customer/auth/verify', (req, res) => {
+    const token = (req.body && req.body.token) || extractBearerToken(req);
+    const payload = verifySignedToken(token);
+    if (payload && payload.role === 'customer' && payload.storeId) {
+        return res.json({
+            valid: true,
+            customer: {
+                id: payload.storeId,
+                phone: payload.phone,
+                store_name: payload.storeName
+            }
+        });
+    }
+    return res.status(401).json({ valid: false });
+});
+
+// 0.2.1 Legacy Phone Lookup (لا يكشف بيانات المحفظة أو المديونية بدون تحقق OTP)
+app.post('/api/auth/phone-login', (req, res) => {
+    const phone = normalizePhone((req.body && req.body.phone) || '');
+    if (!phone) return res.status(400).json({ success: false, error: 'رقم الهاتف مطلوب' });
+
+    db.get("SELECT id FROM stores WHERE phone = ?", [phone], (err, store) => {
+        if (err) return res.status(500).json({ error: err.message });
+        return res.json({
+            success: true,
+            exists: Boolean(store),
+            requiresOtp: true,
+            message: 'يرجى تسجيل الدخول باستخدام كود التحقق عبر واتساب'
+        });
     });
 });
 
@@ -961,16 +1277,16 @@ class HttpError extends Error {
     }
 }
 
-// 8. Create New Wholesale Order (مؤمن بـ SQLite Transaction كاملة + منع التلاعب بالأسعار والكميات + تطبيق الكوبونات)
-app.post('/api/orders', async (req, res) => {
+// 8. Create New Wholesale Order (مؤمن بـ requireCustomerAuth + SQLite Transaction كاملة + الكوبونات)
+app.post('/api/orders', requireCustomerAuth, async (req, res) => {
     const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes, coupon_code } = req.body || {};
 
     if (!items || !Array.isArray(items) || !items.length) {
         return res.status(400).json({ error: "الطلبية فارغة، يرجى إضافة أصناف" });
     }
 
-    const safeStoreName = sanitizeText(store_name, 100) || 'سوبرماركت جديد';
-    const safePhone = sanitizeText(phone, 20).replace(/[^\d+]/g, '');
+    const safeStoreName = sanitizeText(store_name, 100) || (req.customer && req.customer.storeName) || 'سوبرماركت جديد';
+    const rawSafePhone = normalizePhone(sanitizeText(phone, 25));
     const safeAddress = sanitizeText(address_details, 200) || 'كفر حمزة';
     const safeNotes = sanitizeText(notes, 300);
     const safeSlot = sanitizeText(delivery_slot, 50) || 'الفترة المسائية';
@@ -978,6 +1294,17 @@ app.post('/api/orders', async (req, res) => {
     const cleanCouponCode = sanitizeText(String(coupon_code || ''), 40).toUpperCase();
     const cleanZoneId = Math.max(1, parseInt(zone_id, 10) || 1);
     const explicitStoreId = parseInt(store_id || storeId, 10);
+
+    // منع أي تاجر من انتحال store_id أو رقم هاتف تاجر آخر
+    if (req.customer) {
+        if (!isNaN(explicitStoreId) && explicitStoreId > 0 && explicitStoreId !== req.customer.storeId) {
+            return res.status(403).json({ error: "غير مصرح: لا يمكنك إنشاء طلب بحساب تاجر آخر" });
+        }
+        if (rawSafePhone && rawSafePhone !== normalizePhone(req.customer.phone)) {
+            return res.status(403).json({ error: "غير مصرح: رقم الهاتف لا يطابق حسابك المسجل" });
+        }
+    }
+    const safePhone = req.customer ? normalizePhone(req.customer.phone) : rawSafePhone;
 
     const productIds = items
         .map(it => parseInt(it.id, 10))
@@ -992,9 +1319,11 @@ app.post('/api/orders', async (req, res) => {
 
     try {
         const result = await runInTransaction(async () => {
-            // 1. تحديد التاجر أو إنشاؤه داخل نفس المعاملة حتى يُلغى إن فشل الطلب
+            // 1. تحديد التاجر (للتاجر الموثق من التوكن حصراً، وللمدير يمكن التحديد بالـ store_id أو الهاتف)
             let sId = null;
-            if (explicitStoreId && explicitStoreId > 0) {
+            if (req.customer) {
+                sId = req.customer.storeId;
+            } else if (explicitStoreId && explicitStoreId > 0) {
                 sId = explicitStoreId;
             } else {
                 const storeRow = await dbGetAsync("SELECT id FROM stores WHERE phone = ?", [safePhone]);
@@ -1337,34 +1666,21 @@ app.get('/api/offers', (req, res) => {
     });
 });
 
-// 14. بيانات الملف الشخصي والمحفظة والآجل للتاجر (بيانات حقيقية 100% بدون أي تزييف)
-app.get(['/api/customer/profile', '/api/user/profile'], (req, res) => {
-    const phone = req.query.phone;
-    
-    const fallback = {
-        id: 0,
-        name: 'حساب التاجر',
-        store_name: 'سوبرماركت',
-        country: 'مصر',
-        countryCode: 'EG',
-        flagEmoji: '🇪🇬',
-        phone: phone || '',
-        wallet_balance: 0.00,
-        credit_limit: 0.00,
-        current_debt: 0.00,
-        available_credit: 0.00,
-        monthly_target_cartons: 0,
-        achieved_target_cartons: 0,
-        target_progress: 0.00,
-        target_bonus_description: '',
-        version: '1.0.0'
-    };
+// 14. بيانات الملف الشخصي والمحفظة والآجل للتاجر (محمي بتوكن التاجر أو الإدارة)
+app.get(['/api/customer/profile', '/api/user/profile'], requireCustomerAuth, (req, res) => {
+    const requestedPhone = normalizePhone(req.query.phone || '');
+    if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
+        return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض بيانات تاجر آخر' });
+    }
+    const querySql = req.customer
+        ? "SELECT * FROM stores WHERE id = ?"
+        : "SELECT * FROM stores WHERE phone = ?";
+    const queryParam = req.customer ? req.customer.storeId : requestedPhone;
+    if (!queryParam) return res.status(400).json({ error: 'رقم الهاتف مطلوب' });
 
-    if (!phone) return res.json(fallback);
-
-    db.get("SELECT * FROM stores WHERE phone = ?", [phone], (err, store) => {
+    db.get(querySql, [queryParam], (err, store) => {
         if (err) return res.status(500).json({ error: err.message });
-        if (!store) return res.json(fallback);
+        if (!store) return res.status(404).json({ error: 'حساب التاجر غير موجود' });
 
         const creditLimit = parseFloat(store.credit_limit) || 0.0;
         const currentDebt = parseFloat(store.current_debt) || 0.0;
@@ -1395,19 +1711,24 @@ app.get(['/api/customer/profile', '/api/user/profile'], (req, res) => {
     });
 });
 
-// 14.1 جلب فواتير العميل السابقة لتتبعها في الموبايل
-app.get('/api/customer/orders', (req, res) => {
-    const phone = req.query.phone;
-    if (!phone) return res.json([]);
+// 14.1 جلب فواتير العميل السابقة لتتبعها في الموبايل (محمي بتوكن التاجر أو الإدارة)
+app.get('/api/customer/orders', requireCustomerAuth, (req, res) => {
+    const requestedPhone = normalizePhone(req.query.phone || '');
+    if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
+        return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض طلبات تاجر آخر' });
+    }
+    const whereSql = req.customer ? "s.id = ?" : "s.phone = ?";
+    const whereParam = req.customer ? req.customer.storeId : requestedPhone;
+    if (!whereParam) return res.json([]);
     const sql = `
         SELECT o.*, z.name as zone_name, s.store_name, s.owner_name
         FROM orders o
         JOIN stores s ON o.store_id = s.id
         LEFT JOIN zones z ON o.zone_id = z.id
-        WHERE s.phone = ?
+        WHERE ${whereSql}
         ORDER BY o.id DESC
     `;
-    db.all(sql, [phone], (err, orders) => {
+    db.all(sql, [whereParam], (err, orders) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!orders || !orders.length) return res.json([]);
         const ids = orders.map(o => o.id);
@@ -1425,18 +1746,23 @@ app.get('/api/customer/orders', (req, res) => {
     });
 });
 
-// 14.2 سجل حركات المحفظة (كاش باك، شحن، خصومات)
-app.get('/api/customer/wallet/transactions', (req, res) => {
-    const phone = req.query.phone;
-    if (!phone) return res.json([]);
+// 14.2 سجل حركات المحفظة (محمي بتوكن التاجر أو الإدارة)
+app.get('/api/customer/wallet/transactions', requireCustomerAuth, (req, res) => {
+    const requestedPhone = normalizePhone(req.query.phone || '');
+    if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
+        return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض محفظة تاجر آخر' });
+    }
+    const whereSql = req.customer ? "s.id = ?" : "s.phone = ?";
+    const whereParam = req.customer ? req.customer.storeId : requestedPhone;
+    if (!whereParam) return res.json([]);
     const sql = `
         SELECT wt.*, s.store_name
         FROM wallet_transactions wt
         JOIN stores s ON wt.store_id = s.id
-        WHERE s.phone = ?
+        WHERE ${whereSql}
         ORDER BY wt.id DESC
     `;
-    db.all(sql, [phone], (err, txs) => {
+    db.all(sql, [whereParam], (err, txs) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(txs || []);
     });

@@ -179,3 +179,14 @@ CREATE INDEX IF NOT EXISTS idx_coupons_code ON coupons(code);
 CREATE INDEX IF NOT EXISTS idx_wallet_tx_store_id ON wallet_transactions(store_id);
 CREATE INDEX IF NOT EXISTS idx_products_cat_available ON products(category_id, is_available);
 
+-- 13. جدول رموز التحقق المؤقتة لدخول التجار عبر واتساب (تخزين مشفر HMAC فقط)
+CREATE TABLE IF NOT EXISTS customer_otps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    otp_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER DEFAULT 0,
+    consumed INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_customer_otps_phone ON customer_otps(phone);

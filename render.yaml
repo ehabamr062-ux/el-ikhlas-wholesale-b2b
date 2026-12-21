@@ -16,6 +16,12 @@ services:
         sync: false
       - key: TOKEN_SECRET
         sync: false
+      - key: WA_API_TOKEN
+        sync: false
+      - key: WA_PHONE_NUMBER_ID
+        sync: false
+      - key: WA_OTP_TEMPLATE_NAME
+        sync: false
       - key: TG_BOT_TOKEN
         sync: false
       - key: TG_CHAT_ID

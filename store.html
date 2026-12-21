@@ -214,22 +214,20 @@
 
     <!-- 4. طلباتي -->
     <section id="viewOrders" class="view-section">
-        <h3 style="font-weight:900; margin-bottom:10px;">📦 متابعة طلباتي</h3>
-        <div style="display:flex; gap:6px; margin-bottom:12px;">
-            <input id="ordersPhoneInput" class="form-control" type="tel" placeholder="رقم الموبايل لعرض طلباتك">
-            <button onclick="loadMyOrders()" style="padding:0 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">عرض</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3 style="font-weight:900;">📦 متابعة طلباتي</h3>
+            <button onclick="loadMyOrders()" style="padding:6px 14px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer; font-size:0.82rem;">تحديث</button>
         </div>
-        <div id="myOrdersList"><div class="empty">أدخل رقم الموبايل لعرض الطلبات</div></div>
+        <div id="myOrdersList"><div class="empty">سجّل دخولك بكود واتساب لعرض طلباتك</div></div>
     </section>
 
     <!-- 5. حسابي ومحفظتي -->
     <section id="viewProfile" class="view-section">
-        <h3 style="font-weight:900; margin-bottom:10px;">👤 حسابي ومحفظتي</h3>
-        <div style="display:flex; gap:6px; margin-bottom:12px;">
-            <input id="profilePhoneInput" class="form-control" type="tel" placeholder="أدخل رقم الموبايل لعرض حسابك">
-            <button onclick="loadCustomerProfile()" style="padding:0 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تحديث</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3 style="font-weight:900;">👤 حسابي ومحفظتي</h3>
+            <button onclick="loadCustomerProfile()" style="padding:6px 14px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer; font-size:0.82rem;">تحديث</button>
         </div>
-        <div id="profileBox"><div class="empty">أدخل رقم الموبايل لعرض رصيد المحفظة والآجل والتارجت</div></div>
+        <div id="profileBox"><div class="empty">سجّل دخولك بكود واتساب لعرض رصيد المحفظة والآجل والتارجت</div></div>
         <div class="order-card" style="margin-top:14px;">
             <h4 style="font-weight:900; margin-bottom:8px;">💬 الشكاوى والمقترحات</h4>
             <div class="form-group" style="margin-top:6px;">
@@ -295,10 +293,49 @@
                 <div id="couponMsg" style="font-size:0.78rem; margin-top:4px; font-weight:700;"></div>
             </div>
             <div class="form-group">
+                <label>طريقة السداد</label>
+                <select id="paymentMethod" class="form-control">
+                    <option value="كاش عند الاستلام">كاش عند الاستلام</option>
+                    <option value="محفظة">الدفع من رصيد المحفظة</option>
+                    <option value="آجل">آجل على الحساب (حسب الحد المعتمد)</option>
+                </select>
+            </div>
+            <div class="form-group">
                 <label>ملاحظات</label>
                 <input id="orderNotes" class="form-control" type="text" placeholder="مواعيد استلام أو ملاحظات إضافية">
             </div>
             <button id="submitOrderBtn" class="submit-btn" onclick="submitOrder()">تأكيد وإرسال الطلبية</button>
+        </div>
+    </div>
+
+    <!-- نافذة تسجيل دخول التاجر بكود واتساب OTP -->
+    <div id="customerAuthModal" class="modal-backdrop" onclick="if(event.target===this) closeCustomerAuth()">
+        <div class="modal-sheet">
+            <div class="sheet-head">
+                <h3 style="font-weight:900;">🔐 دخول التاجر بكود واتساب</h3>
+                <button class="close-btn" onclick="closeCustomerAuth()">&times;</button>
+            </div>
+            <p style="font-size:0.84rem; color:#475569; margin-bottom:12px;">لحماية محفظتك وحسابك الآجل، أدخل رقم الموبايل وسيصلك كود تحقق من 6 أرقام عبر واتساب (صالح 5 دقائق).</p>
+            <div id="authMsg" style="display:none; padding:8px 10px; border-radius:10px; font-size:0.82rem; font-weight:700; margin-bottom:10px;"></div>
+            <div id="authStepPhone">
+                <div class="form-group">
+                    <label>رقم الموبايل (واتساب) *</label>
+                    <input id="authPhone" class="form-control" type="tel" placeholder="01xxxxxxxxx">
+                </div>
+                <div class="form-group">
+                    <label>اسم المحل (للتجار الجدد)</label>
+                    <input id="authStoreName" class="form-control" type="text" placeholder="مثال: سوبرماركت البركة">
+                </div>
+                <button id="requestOtpBtn" class="submit-btn" onclick="requestCustomerOtp()">إرسال كود التحقق عبر واتساب</button>
+            </div>
+            <div id="authStepCode" style="display:none;">
+                <div class="form-group">
+                    <label>كود التحقق (6 أرقام)</label>
+                    <input id="authOtpCode" class="form-control" type="text" inputmode="numeric" maxlength="6" placeholder="123456" style="text-align:center; font-size:1.25rem; letter-spacing:6px; font-weight:900;">
+                </div>
+                <button id="verifyOtpBtn" class="submit-btn" onclick="verifyCustomerOtp()">تأكيد الكود والدخول</button>
+                <button type="button" onclick="resetCustomerAuthStep()" style="width:100%; margin-top:8px; padding:10px; border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#334155; font-weight:800; cursor:pointer;">تغيير الرقم / طلب كود جديد</button>
+            </div>
         </div>
     </div>
 
@@ -565,15 +602,132 @@
             }
         }
 
+        function getCustomerToken() {
+            return localStorage.getItem('ikhlas_customer_token') || '';
+        }
+
+        function getCustomerAuthHeaders() {
+            const token = getCustomerToken();
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            return headers;
+        }
+
+        function showAuthMsg(text, isError) {
+            const el = document.getElementById('authMsg');
+            if (!el) return;
+            el.style.display = 'block';
+            el.style.background = isError ? '#fef2f2' : '#f0fdfa';
+            el.style.color = isError ? '#dc2626' : '#0f766e';
+            el.style.border = isError ? '1px solid #fecaca' : '1px solid #99f6e4';
+            el.textContent = text;
+        }
+
+        let _pendingAuthCallback = null;
+        function openCustomerAuth(onSuccess, prefillPhone) {
+            _pendingAuthCallback = typeof onSuccess === 'function' ? onSuccess : null;
+            const saved = JSON.parse(localStorage.getItem('ikhlas_customer_info') || '{}');
+            document.getElementById('authPhone').value = prefillPhone || saved.phone || '';
+            document.getElementById('authStoreName').value = saved.storeName || '';
+            document.getElementById('authOtpCode').value = '';
+            document.getElementById('authMsg').style.display = 'none';
+            resetCustomerAuthStep();
+            document.getElementById('customerAuthModal').classList.add('open');
+        }
+
+        function closeCustomerAuth() {
+            document.getElementById('customerAuthModal').classList.remove('open');
+        }
+
+        function resetCustomerAuthStep() {
+            document.getElementById('authStepPhone').style.display = 'block';
+            document.getElementById('authStepCode').style.display = 'none';
+        }
+
+        function logoutCustomer() {
+            localStorage.removeItem('ikhlas_customer_token');
+            document.getElementById('myOrdersList').innerHTML = '<div class="empty">تم تسجيل الخروج. سجّل دخولك بكود واتساب لعرض طلباتك</div>';
+            document.getElementById('profileBox').innerHTML = '<div class="empty">تم تسجيل الخروج. سجّل دخولك بكود واتساب لعرض رصيد المحفظة والآجل</div>';
+        }
+
+        async function requestCustomerOtp() {
+            const phone = document.getElementById('authPhone').value.trim();
+            if (!phone) { showAuthMsg('يرجى إدخال رقم الموبايل أولاً', true); return; }
+            const btn = document.getElementById('requestOtpBtn');
+            btn.disabled = true;
+            btn.textContent = 'جاري الإرسال...';
+            try {
+                const res = await fetch('/api/customer/auth/request-otp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ phone })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'تعذر إرسال الكود');
+                document.getElementById('authStepPhone').style.display = 'none';
+                document.getElementById('authStepCode').style.display = 'block';
+                showAuthMsg(data.message || 'تم إرسال كود التحقق عبر واتساب', false);
+            } catch (err) {
+                showAuthMsg(err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'إرسال كود التحقق عبر واتساب';
+            }
+        }
+
+        async function verifyCustomerOtp() {
+            const phone = document.getElementById('authPhone').value.trim();
+            const code = document.getElementById('authOtpCode').value.trim();
+            const storeName = document.getElementById('authStoreName').value.trim();
+            if (!/^\d{6}$/.test(code)) { showAuthMsg('يرجى إدخال كود مكون من 6 أرقام', true); return; }
+            const btn = document.getElementById('verifyOtpBtn');
+            btn.disabled = true;
+            btn.textContent = 'جاري التحقق...';
+            try {
+                const res = await fetch('/api/customer/auth/verify-otp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ phone, code, store_name: storeName })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.token) throw new Error(data.error || 'كود التحقق غير صحيح');
+                localStorage.setItem('ikhlas_customer_token', data.token);
+                const c = data.customer || {};
+                localStorage.setItem('ikhlas_customer_info', JSON.stringify({
+                    storeName: c.store_name || storeName,
+                    phone: c.phone || phone,
+                    address: c.address_details || ''
+                }));
+                if (document.getElementById('storeName') && c.store_name) document.getElementById('storeName').value = c.store_name;
+                if (document.getElementById('storePhone') && c.phone) document.getElementById('storePhone').value = c.phone;
+                closeCustomerAuth();
+                const cb = _pendingAuthCallback;
+                _pendingAuthCallback = null;
+                if (cb) cb();
+            } catch (err) {
+                showAuthMsg(err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'تأكيد الكود والدخول';
+            }
+        }
+
         async function loadMyOrders() {
-            const phone = document.getElementById('ordersPhoneInput').value.trim();
             const listEl = document.getElementById('myOrdersList');
-            if (!phone) { listEl.innerHTML = '<div class="empty">أدخل رقم الموبايل أولاً</div>'; return; }
+            if (!getCustomerToken()) {
+                listEl.innerHTML = `<div class="empty">سجّل دخولك بكود واتساب لعرض طلباتك<br><button onclick="openCustomerAuth(loadMyOrders)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول بكود واتساب</button></div>`;
+                return;
+            }
             listEl.innerHTML = '<div class="empty">جاري تحميل الطلبات...</div>';
             try {
-                const res = await fetch('/api/customer/orders?phone=' + encodeURIComponent(phone));
+                const res = await fetch('/api/customer/orders', { headers: getCustomerAuthHeaders() });
+                if (res.status === 401 || res.status === 403) {
+                    localStorage.removeItem('ikhlas_customer_token');
+                    listEl.innerHTML = `<div class="empty">انتهت الجلسة، يرجى تسجيل الدخول مجدداً<br><button onclick="openCustomerAuth(loadMyOrders)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول بكود واتساب</button></div>`;
+                    return;
+                }
                 const orders = await res.json();
-                if (!orders.length) { listEl.innerHTML = '<div class="empty">لا توجد طلبات مسجلة لهذا الرقم</div>'; return; }
+                if (!orders.length) { listEl.innerHTML = '<div class="empty">لا توجد طلبات مسجلة لحسابك</div>'; return; }
                 window._lastOrders = orders;
                 listEl.innerHTML = orders.map((o, idx) => {
                     const st = String(o.status || 'جديد');
@@ -602,21 +756,31 @@
         }
 
         async function loadCustomerProfile() {
-            const phone = document.getElementById('profilePhoneInput').value.trim();
             const box = document.getElementById('profileBox');
-            if (!phone) { box.innerHTML = '<div class="empty">أدخل رقم الموبايل أولاً</div>'; return; }
+            if (!getCustomerToken()) {
+                box.innerHTML = `<div class="empty">سجّل دخولك بكود واتساب لعرض رصيد المحفظة والآجل والتارجت<br><button onclick="openCustomerAuth(loadCustomerProfile)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول بكود واتساب</button></div>`;
+                return;
+            }
             box.innerHTML = '<div class="empty">جاري تحميل بيانات الحساب...</div>';
             try {
                 const [profRes, txRes] = await Promise.all([
-                    fetch('/api/customer/profile?phone=' + encodeURIComponent(phone)),
-                    fetch('/api/customer/wallet/transactions?phone=' + encodeURIComponent(phone))
+                    fetch('/api/customer/profile', { headers: getCustomerAuthHeaders() }),
+                    fetch('/api/customer/wallet/transactions', { headers: getCustomerAuthHeaders() })
                 ]);
+                if (profRes.status === 401 || profRes.status === 403 || txRes.status === 401 || txRes.status === 403) {
+                    localStorage.removeItem('ikhlas_customer_token');
+                    box.innerHTML = `<div class="empty">انتهت الجلسة، يرجى تسجيل الدخول مجدداً<br><button onclick="openCustomerAuth(loadCustomerProfile)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول بكود واتساب</button></div>`;
+                    return;
+                }
                 const p = await profRes.json();
                 const txs = await txRes.json();
                 const pct = Math.round((Number(p.target_progress || 0)) * 100);
                 box.innerHTML = `
                     <div class="order-card">
-                        <div style="font-weight:900; font-size:1rem; margin-bottom:6px;">🏪 ${p.store_name || 'حساب التاجر'}</div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                            <div style="font-weight:900; font-size:1rem;">🏪 ${p.store_name || 'حساب التاجر'}</div>
+                            <button onclick="logoutCustomer()" style="border:none; background:#fee2e2; color:#b91c1c; padding:5px 10px; border-radius:8px; font-size:0.75rem; font-weight:800; cursor:pointer;">خروج</button>
+                        </div>
                         <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; margin-top:8px;">
                             <div style="background:#f0fdfa; padding:8px; border-radius:10px;">
                                 <div style="font-size:0.7rem; color:#64748b;">المحفظة</div>
@@ -709,6 +873,10 @@
             }
             const storeName = document.getElementById('storeName').value.trim();
             const phone = document.getElementById('storePhone').value.trim();
+            if (!getCustomerToken()) {
+                openCustomerAuth(() => submitOrder(), phone);
+                return;
+            }
             if (!storeName || !phone) { alert('يرجى إدخال اسم المحل ورقم الموبايل'); return; }
 
             const btn = document.getElementById('submitOrderBtn');
@@ -717,17 +885,26 @@
             try {
                 const res = await fetch('/api/orders', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getCustomerAuthHeaders(),
                     body: JSON.stringify({
                         store_name: storeName,
                         phone,
                         zone_id: document.getElementById('zoneSelect').value,
                         address_details: document.getElementById('storeAddress').value.trim(),
+                        payment_method: document.getElementById('paymentMethod').value,
                         coupon_code: appliedCoupon ? appliedCoupon.code : '',
                         notes: document.getElementById('orderNotes').value.trim(),
                         items: items.map(it => ({ id: it.id, quantity: it.quantity }))
                     })
                 });
+                if (res.status === 401 || res.status === 403) {
+                    const errData = await res.json().catch(() => ({}));
+                    if (res.status === 401) {
+                        localStorage.removeItem('ikhlas_customer_token');
+                        openCustomerAuth(() => submitOrder(), phone);
+                    }
+                    throw new Error(errData.error || 'يرجى تسجيل الدخول بكود واتساب أولاً');
+                }
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'فشل إرسال الطلب');
 
