@@ -1304,136 +1304,234 @@
             }
         }
 
+        let _ordersFilter = 'all';
+
+        function setOrdersFilter(filter) {
+            _ordersFilter = filter;
+            renderMyOrdersList();
+        }
+
+        function toggleOrderItems(idx) {
+            const el = document.getElementById('orderItems_' + idx);
+            if (!el) return;
+            el.style.display = el.style.display === 'none' ? 'block' : 'none';
+        }
+
+        function renderMyOrdersList() {
+            const listEl = document.getElementById('myOrdersList');
+            const orders = Array.isArray(window._lastOrders) ? window._lastOrders : [];
+            if (!orders.length) {
+                listEl.innerHTML = '<div class="empty">لا توجد طلبات مسجلة لحسابك</div>';
+                return;
+            }
+            const activeCount = orders.filter(o => !String(o.status || '').includes('تسليم') && !String(o.status || '').includes('ملغ')).length;
+            const totalSpent = orders.reduce((s, o) => {
+                const st = String(o.status || '');
+                if (st.includes('ملغ')) return s;
+                return s + Math.max(0, (Number(o.total_amount) || 0) - (Number(o.returned_amount) || 0));
+            }, 0);
+
+            const filtered = orders.map((o, idx) => ({ o, idx })).filter(({ o }) => {
+                const st = String(o.status || '');
+                if (_ordersFilter === 'active') return !st.includes('تسليم') && !st.includes('ملغ');
+                if (_ordersFilter === 'done') return st.includes('تسليم');
+                if (_ordersFilter === 'cancelled') return st.includes('ملغ');
+                return true;
+            });
+
+            const pills = [
+                { k: 'all', l: `الكل (${orders.length})` },
+                { k: 'active', l: `جارية (${activeCount})` },
+                { k: 'done', l: 'مكتملة' },
+                { k: 'cancelled', l: 'ملغاة' }
+            ];
+
+            const summaryHtml = `
+                <div class="order-card" style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; padding:10px;">
+                    <div style="background:#f8fafc; padding:7px; border-radius:9px;">
+                        <div style="font-size:0.7rem; color:#64748b;">الفواتير</div>
+                        <div style="font-weight:900; font-size:0.95rem;">${orders.length}</div>
+                    </div>
+                    <div style="background:#fffbeb; padding:7px; border-radius:9px;">
+                        <div style="font-size:0.7rem; color:#92400e;">جارية</div>
+                        <div style="font-weight:900; font-size:0.95rem; color:#b45309;">${activeCount}</div>
+                    </div>
+                    <div style="background:#f0fdfa; padding:7px; border-radius:9px;">
+                        <div style="font-size:0.7rem; color:#0f766e;">المشتريات</div>
+                        <div style="font-weight:900; font-size:0.88rem; color:#0f766e;">${totalSpent.toLocaleString('ar-EG')} ج.م</div>
+                    </div>
+                </div>
+                <div style="display:flex; gap:6px; overflow-x:auto; margin-bottom:10px; scrollbar-width:none;">
+                    ${pills.map(p => `<button type="button" onclick="setOrdersFilter('${p.k}')" style="white-space:nowrap; padding:6px 12px; border-radius:999px; border:1px solid ${_ordersFilter===p.k?'var(--brand)':'var(--border)'}; background:${_ordersFilter===p.k?'var(--brand)':'#fff'}; color:${_ordersFilter===p.k?'#fff':'#334155'}; font-size:0.78rem; font-weight:800; cursor:pointer;">${p.l}</button>`).join('')}
+                </div>
+            `;
+
+            if (!filtered.length) {
+                listEl.innerHTML = summaryHtml + '<div class="empty">لا توجد فواتير مطابقة لهذا التصنيف</div>';
+                return;
+            }
+
+            listEl.innerHTML = summaryHtml + filtered.map(({ o, idx }) => {
+                const st = String(o.status || 'جديد');
+                const isCancelled = st.includes('ملغ');
+                const s2 = !isCancelled && (st.includes('تجهيز') || st.includes('توصيل') || st.includes('تسليم'));
+                const s3 = !isCancelled && (st.includes('توصيل') || st.includes('تسليم'));
+                const s4 = !isCancelled && st.includes('تسليم');
+                const items = Array.isArray(o.items) ? o.items : [];
+                const itemsHtml = items.length ? `
+                    <div id="orderItems_${idx}" style="display:none; margin-top:9px; padding:8px 10px; border-radius:10px; background:#f8fafc; border:1px solid #e2e8f0; font-size:0.78rem;">
+                        ${items.map(it => `<div style="display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed #e2e8f0;">
+                            <span><b>${it.product_name || 'صنف'}</b> × ${it.quantity} كرتونة</span>
+                            <span style="color:#0f766e; font-weight:800;">${Number(it.subtotal || (it.quantity * (it.unit_price || 0))).toLocaleString('ar-EG')} ج.م</span>
+                        </div>`).join('')}
+                        ${Number(o.returned_amount || 0) > 0 ? `<div style="color:#dc2626; font-weight:800; margin-top:4px;">مرتجع: -${Number(o.returned_amount).toLocaleString('ar-EG')} ج.م</div>` : ''}
+                    </div>` : '';
+                return `<div class="order-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-weight:900;">
+                        <span>فاتورة #${o.order_number || o.id}</span>
+                        <span style="color:var(--brand-dark);">${Number(o.total_amount || 0).toLocaleString('ar-EG')} ج.م</span>
+                    </div>
+                    <div style="font-size:0.76rem; color:var(--muted); margin-top:3px;">${(o.created_at || '').slice(0, 10)} • ${o.payment_method || 'كاش عند الاستلام'} • ${o.total_cartons || 0} كرتونة</div>
+                    <div style="font-size:0.74rem; margin-top:4px; font-weight:800; color:${isCancelled?'#dc2626':'#0f766e'};">الحالة: ${st}</div>
+                    ${!isCancelled ? `<div class="status-steps">
+                        <span class="status-step done">✓ استلام</span>
+                        <span class="status-step ${s2?'done':''}">✓ تجهيز</span>
+                        <span class="status-step ${s3?'done':''}">✓ مع المندوب</span>
+                        <span class="status-step ${s4?'done':''}">✓ تسليم</span>
+                    </div>` : ''}
+                    ${itemsHtml}
+                    <div style="display:flex; gap:6px; margin-top:10px;">
+                        ${items.length ? `<button type="button" onclick="toggleOrderItems(${idx})" style="flex:1; padding:8px; border:1px solid #cbd5e1; border-radius:9px; background:#fff; color:#334155; font-weight:800; font-size:0.8rem; cursor:pointer;">📄 تفاصيل الأصناف</button>` : ''}
+                        ${items.length ? `<button type="button" onclick="reorder(${idx})" style="flex:1; padding:8px; border:1px solid #99f6e4; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.8rem; cursor:pointer;">🔄 إعادة طلب</button>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
         async function loadMyOrders() {
             const listEl = document.getElementById('myOrdersList');
             if (!getCustomerToken()) {
-                listEl.innerHTML = `<div class="empty">سجّل بيانات محلك لعرض طلباتك والطلب كاش<br><button onclick="openMerchantRegister(loadMyOrders)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل بيانات المحل</button></div>`;
+                listEl.innerHTML = `<div class="empty">سجّل بيانات محلك لعرض فواتيرك والطلب كاش<br><button onclick="openMerchantRegister(loadMyOrders)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل / دخول التاجر</button></div>`;
                 return;
             }
-            listEl.innerHTML = '<div class="empty">جاري تحميل الطلبات...</div>';
+            listEl.innerHTML = '<div class="empty">جاري تحميل الفواتير...</div>';
             try {
                 const res = await fetch('/api/customer/orders', { headers: getCustomerAuthHeaders() });
                 if (res.status === 401 || res.status === 403) {
                     localStorage.removeItem('ikhlas_customer_token');
                     localStorage.removeItem('ikhlas_customer_auth_level');
-                    listEl.innerHTML = `<div class="empty">انتهت الجلسة، يرجى إعادة التسجيل أو تسجيل الدخول<br><button onclick="openMerchantRegister(loadMyOrders)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل بيانات المحل</button></div>`;
+                    listEl.innerHTML = `<div class="empty">انتهت الجلسة، يرجى إعادة تسجيل الدخول<br><button onclick="openMerchantRegister(loadMyOrders, 'login')" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول برقم الموبايل وPIN</button></div>`;
                     return;
                 }
                 const orders = await res.json();
-                if (!orders.length) { listEl.innerHTML = '<div class="empty">لا توجد طلبات مسجلة لحسابك</div>'; return; }
-                window._lastOrders = orders;
-                listEl.innerHTML = orders.map((o, idx) => {
-                    const st = String(o.status || 'جديد');
-                    const s2 = st.includes('تجهيز') || st.includes('توصيل') || st.includes('تسليم');
-                    const s3 = st.includes('توصيل') || st.includes('تسليم');
-                    const s4 = st.includes('تسليم');
-                    const hasItems = Array.isArray(o.items) && o.items.length > 0;
-                    return `<div class="order-card">
-                        <div style="display:flex; justify-content:space-between; font-weight:900;">
-                            <span>طلب #${o.order_number || o.id}</span>
-                            <span style="color:var(--brand-dark);">${Number(o.total_amount || 0).toLocaleString('ar-EG')} ج.م</span>
-                        </div>
-                        <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">${(o.created_at || '').slice(0, 10)} • ${o.zone_name || ''}</div>
-                        <div class="status-steps">
-                            <span class="status-step done">✓ استلام</span>
-                            <span class="status-step ${s2?'done':''}">✓ تجهيز</span>
-                            <span class="status-step ${s3?'done':''}">✓ مع المندوب</span>
-                            <span class="status-step ${s4?'done':''}">✓ تسليم</span>
-                        </div>
-                        ${hasItems ? `<button onclick="reorder(${idx})" style="width:100%; margin-top:10px; padding:8px; border:none; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.82rem; cursor:pointer; border:1px solid #99f6e4;">🔄 إعادة طلب نفس الفاتورة</button>` : ''}
-                    </div>`;
-                }).join('');
+                window._lastOrders = Array.isArray(orders) ? orders : [];
+                renderMyOrdersList();
             } catch (e) {
-                listEl.innerHTML = '<div class="empty">تعذر جلب الطلبات</div>';
+                listEl.innerHTML = '<div class="empty">تعذر جلب الفواتير</div>';
             }
         }
 
         async function loadCustomerProfile() {
             const box = document.getElementById('profileBox');
             if (!getCustomerToken()) {
-                box.innerHTML = `<div class="empty">سجّل بيانات محلك أولاً لتبدأ التسوق والطلب كاش<br><button onclick="openMerchantRegister(loadCustomerProfile)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل بيانات المحل</button></div>`;
+                box.innerHTML = `<div class="empty">سجّل بيانات محلك أولاً لتبدأ التسوق وعرض كشف حسابك<br><button onclick="openMerchantRegister(loadCustomerProfile)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">تسجيل / دخول التاجر</button></div>`;
                 return;
             }
-            const authLevel = getCustomerAuthLevel();
-            const saved = getSavedCustomerInfo();
-            if (authLevel !== 'otp') {
-                box.innerHTML = `
-                    <div class="order-card">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                            <div style="font-weight:900; font-size:1rem;">🏪 ${saved.storeName || 'حساب التاجر'}</div>
-                            <button onclick="logoutCustomer()" style="border:none; background:#fee2e2; color:#b91c1c; padding:5px 10px; border-radius:8px; font-size:0.75rem; font-weight:800; cursor:pointer;">خروج</button>
-                        </div>
-                        <div style="font-size:0.84rem; color:#475569; line-height:1.6;">
-                            <div><b>الموبايل:</b> ${saved.phone || '-'}</div>
-                            <div><b>العنوان:</b> ${saved.address || '-'}</div>
-                        </div>
-                        <div style="margin-top:10px; padding:9px 10px; border-radius:10px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:0.8rem; font-weight:700;">
-                            ✅ حسابك مسجل ويمكنك الطلب <b>كاش عند الاستلام</b> الآن.<br>
-                            🔒 المحفظة والآجل يحتاجان تفعيل من الإدارة وتوثيق الحساب.
-                        </div>
-                    </div>
-                `;
-                return;
-            }
-            box.innerHTML = '<div class="empty">جاري تحميل بيانات الحساب...</div>';
+            box.innerHTML = '<div class="empty">جاري تحميل كشف الحساب...</div>';
             try {
-                const [profRes, txRes] = await Promise.all([
-                    fetch('/api/customer/profile', { headers: getCustomerAuthHeaders() }),
-                    fetch('/api/customer/wallet/transactions', { headers: getCustomerAuthHeaders() })
-                ]);
-                if (profRes.status === 401 || profRes.status === 403 || txRes.status === 401 || txRes.status === 403) {
+                const res = await fetch('/api/customer/statement', { headers: getCustomerAuthHeaders() });
+                if (res.status === 401 || res.status === 403) {
                     localStorage.removeItem('ikhlas_customer_token');
                     localStorage.removeItem('ikhlas_customer_auth_level');
-                    box.innerHTML = `<div class="empty">انتهت الجلسة، يرجى تسجيل الدخول مجدداً<br><button onclick="openCustomerAuth(loadCustomerProfile)" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول بكود واتساب</button></div>`;
+                    box.innerHTML = `<div class="empty">انتهت الجلسة، يرجى تسجيل الدخول مجدداً<br><button onclick="openMerchantRegister(loadCustomerProfile, 'login')" style="margin-top:10px; padding:8px 16px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer;">دخول التاجر</button></div>`;
                     return;
                 }
-                const p = await profRes.json();
-                const txs = await txRes.json();
-                const pct = Math.round((Number(p.target_progress || 0)) * 100);
+                const stmt = await res.json();
+                if (!res.ok) throw new Error(stmt.error || 'تعذر تحميل كشف الحساب');
+                const s = stmt.summary || {};
+                const entries = Array.isArray(stmt.entries) ? stmt.entries : [];
+                const pct = Math.round((Number(s.target_progress || 0)) * 100);
+
+                const financeCards = stmt.verified ? `
+                    <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; margin-top:10px;">
+                        <div style="background:#f0fdfa; padding:8px; border-radius:10px;">
+                            <div style="font-size:0.7rem; color:#64748b;">المحفظة</div>
+                            <div style="font-weight:900; color:#0f766e;">${Number(s.wallet_balance || 0).toLocaleString('ar-EG')} ج.م</div>
+                        </div>
+                        <div style="background:#eff6ff; padding:8px; border-radius:10px;">
+                            <div style="font-size:0.7rem; color:#64748b;">الائتمان المتاح</div>
+                            <div style="font-weight:900; color:#1d4ed8;">${Number(s.available_credit || 0).toLocaleString('ar-EG')} ج.م</div>
+                        </div>
+                        <div style="background:#fef2f2; padding:8px; border-radius:10px;">
+                            <div style="font-size:0.7rem; color:#64748b;">المديونية</div>
+                            <div style="font-weight:900; color:#dc2626;">${Number(s.current_debt || 0).toLocaleString('ar-EG')} ج.م</div>
+                        </div>
+                    </div>
+                    ${Number(s.credit_limit || 0) > 0 ? `<div style="font-size:0.76rem; color:#475569; margin-top:7px; text-align:center; font-weight:700;">الحد الائتماني المعتمد: ${Number(s.credit_limit).toLocaleString('ar-EG')} ج.م</div>` : ''}
+                    ${Number(s.monthly_target_cartons || 0) > 0 ? `
+                    <div style="margin-top:12px;">
+                        <div style="display:flex; justify-content:space-between; font-size:0.78rem; font-weight:800; margin-bottom:4px;">
+                            <span>🎯 التارجت الشهري (${s.achieved_target_cartons}/${s.monthly_target_cartons} كرتونة)</span>
+                            <span>${pct}%</span>
+                        </div>
+                        <div style="height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
+                            <div style="height:100%; width:${pct}%; background:var(--brand);"></div>
+                        </div>
+                    </div>` : ''}
+                ` : `
+                    <div style="margin-top:10px; padding:9px 10px; border-radius:10px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:0.79rem; font-weight:700; line-height:1.5;">
+                        ✅ ${stmt.notice || 'حسابك نشط للطلبات كاش عند الاستلام. المحفظة والآجل متاحان بعد التفعيل والتوثيق من الإدارة.'}
+                    </div>
+                `;
+
                 box.innerHTML = `
                     <div class="order-card">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                            <div style="font-weight:900; font-size:1rem;">🏪 ${p.store_name || 'حساب التاجر'}</div>
+                            <div>
+                                <div style="font-weight:900; font-size:1rem;">🏪 ${s.store_name || 'حساب التاجر'}</div>
+                                <div style="font-size:0.76rem; color:#64748b;">${s.phone || ''} ${s.address_details ? `• ${s.address_details}` : ''}</div>
+                            </div>
                             <button onclick="logoutCustomer()" style="border:none; background:#fee2e2; color:#b91c1c; padding:5px 10px; border-radius:8px; font-size:0.75rem; font-weight:800; cursor:pointer;">خروج</button>
                         </div>
                         <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; margin-top:8px;">
-                            <div style="background:#f0fdfa; padding:8px; border-radius:10px;">
-                                <div style="font-size:0.7rem; color:#64748b;">المحفظة</div>
-                                <div style="font-weight:900; color:#0f766e;">${Number(p.wallet_balance || 0).toLocaleString('ar-EG')} ج.م</div>
+                            <div style="background:#f8fafc; padding:7px; border-radius:9px;">
+                                <div style="font-size:0.68rem; color:#64748b;">الفواتير</div>
+                                <div style="font-weight:900;">${s.total_orders_count || 0}</div>
                             </div>
-                            <div style="background:#eff6ff; padding:8px; border-radius:10px;">
-                                <div style="font-size:0.7rem; color:#64748b;">الائتمان المتاح</div>
-                                <div style="font-weight:900; color:#1d4ed8;">${Number(p.available_credit || 0).toLocaleString('ar-EG')} ج.م</div>
+                            <div style="background:#f8fafc; padding:7px; border-radius:9px;">
+                                <div style="font-size:0.68rem; color:#64748b;">جارية</div>
+                                <div style="font-weight:900; color:#b45309;">${s.active_orders_count || 0}</div>
                             </div>
-                            <div style="background:#fef2f2; padding:8px; border-radius:10px;">
-                                <div style="font-size:0.7rem; color:#64748b;">المديونية</div>
-                                <div style="font-weight:900; color:#dc2626;">${Number(p.current_debt || 0).toLocaleString('ar-EG')} ج.م</div>
+                            <div style="background:#f0fdfa; padding:7px; border-radius:9px;">
+                                <div style="font-size:0.68rem; color:#0f766e;">المشتريات</div>
+                                <div style="font-weight:900; color:#0f766e; font-size:0.84rem;">${Number(s.total_spent || 0).toLocaleString('ar-EG')} ج.م</div>
                             </div>
                         </div>
-                        ${p.monthly_target_cartons > 0 ? `
-                        <div style="margin-top:12px;">
-                            <div style="display:flex; justify-content:space-between; font-size:0.78rem; font-weight:800; margin-bottom:4px;">
-                                <span>🎯 التارجت الشهري (${p.achieved_target_cartons}/${p.monthly_target_cartons} كرتونة)</span>
-                                <span>${pct}%</span>
-                            </div>
-                            <div style="height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
-                                <div style="height:100%; width:${pct}%; background:var(--brand);"></div>
-                            </div>
-                        </div>` : ''}
+                        ${financeCards}
                     </div>
-                    <h4 style="font-weight:800; margin:12px 0 8px;">💳 سجل حركات المحفظة</h4>
-                    ${(!txs || !txs.length) ? '<div class="empty">لا توجد حركات محفظة مسجلة</div>' : txs.map(t => `
-                        <div class="order-card" style="display:flex; justify-content:space-between; align-items:center;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin:12px 0 8px;">
+                        <h4 style="font-weight:900;">📒 كشف الحساب</h4>
+                        <button type="button" onclick="switchTab('Orders', document.querySelectorAll('.nav-item')[3])" style="border:none; background:none; color:var(--brand-dark); font-size:0.78rem; font-weight:800; cursor:pointer;">عرض الفواتير</button>
+                    </div>
+                    ${!entries.length ? '<div class="empty">لا توجد حركات مسجلة في كشف الحساب بعد</div>' : entries.map(e => {
+                        const isWallet = e.entry_type === 'wallet';
+                        const badgeBg = isWallet ? '#ede9fe' : '#e0f2fe';
+                        const badgeColor = isWallet ? '#6d28d9' : '#0369a1';
+                        const badgeLabel = isWallet ? 'محفظة' : 'فاتورة';
+                        return `<div class="order-card" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                             <div>
-                                <div style="font-weight:800; font-size:0.86rem;">${t.description || t.type || 'حركة'}</div>
-                                <div style="font-size:0.75rem; color:#64748b;">${(t.created_at || '').slice(0, 10)}</div>
+                                <div style="display:flex; align-items:center; gap:6px;">
+                                    <span style="padding:1px 6px; border-radius:6px; font-size:0.68rem; font-weight:800; background:${badgeBg}; color:${badgeColor};">${badgeLabel}</span>
+                                    <span style="font-weight:800; font-size:0.86rem;">${e.title || ''}</span>
+                                </div>
+                                <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">${e.subtitle || ''} • ${(e.created_at || '').slice(0, 10)}</div>
                             </div>
-                            <div style="font-weight:900; color:${Number(t.amount)>=0?'#059669':'#dc2626'};">${Number(t.amount || 0).toLocaleString('ar-EG')} ج.م</div>
-                        </div>
-                    `).join('')}
+                            <div style="font-weight:900; white-space:nowrap; color:${isWallet && Number(e.amount)<0 ? '#dc2626' : '#0f766e'};">${Number(e.amount || 0).toLocaleString('ar-EG')} ج.م</div>
+                        </div>`;
+                    }).join('')}
                 `;
             } catch (e) {
-                box.innerHTML = '<div class="empty">تعذر تحميل بيانات الحساب</div>';
+                box.innerHTML = '<div class="empty">تعذر تحميل كشف الحساب</div>';
             }
         }
 

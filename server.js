@@ -2084,16 +2084,29 @@ app.get('/api/customer/orders', requireCustomerAuth, (req, res) => {
         if (!orders || !orders.length) return res.json([]);
         const ids = orders.map(o => o.id);
         const ph = ids.map(() => '?').join(',');
-        db.all(`SELECT order_id, product_id, quantity_cartons FROM order_items WHERE order_id IN (${ph})`, ids, (iErr, itemRows) => {
-            const byOrder = {};
-            if (!iErr && Array.isArray(itemRows)) {
-                itemRows.forEach(r => {
-                    if (!byOrder[r.order_id]) byOrder[r.order_id] = [];
-                    byOrder[r.order_id].push({ product_id: r.product_id, quantity: r.quantity_cartons });
-                });
+        db.all(
+            `SELECT oi.order_id, oi.product_id, oi.quantity_cartons, oi.unit_price, oi.subtotal, p.name as product_name
+             FROM order_items oi
+             LEFT JOIN products p ON oi.product_id = p.id
+             WHERE oi.order_id IN (${ph})`,
+            ids,
+            (iErr, itemRows) => {
+                const byOrder = {};
+                if (!iErr && Array.isArray(itemRows)) {
+                    itemRows.forEach(r => {
+                        if (!byOrder[r.order_id]) byOrder[r.order_id] = [];
+                        byOrder[r.order_id].push({
+                            product_id: r.product_id,
+                            product_name: r.product_name || `صنف #${r.product_id}`,
+                            quantity: r.quantity_cartons,
+                            unit_price: r.unit_price,
+                            subtotal: r.subtotal
+                        });
+                    });
+                }
+                res.json(orders.map(o => Object.assign({}, o, { items: byOrder[o.id] || [] })));
             }
-            res.json(orders.map(o => Object.assign({}, o, { items: byOrder[o.id] || [] })));
-        });
+        );
     });
 });
 
@@ -2120,6 +2133,112 @@ app.get('/api/customer/wallet/transactions', requireCustomerAuth, (req, res) => 
         if (err) return res.status(500).json({ error: err.message });
         res.json(txs || []);
     });
+});
+
+// 14.2.0 كشف حساب التاجر (الفواتير + للموثق فقط: المحفظة والائتمان والمديونية وحركات المحفظة)
+app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
+    const requestedPhone = normalizePhone(req.query.phone || '');
+    if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
+        return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض كشف حساب تاجر آخر' });
+    }
+    const isVerified = req.admin ? true : isCustomerOtpVerified(req.customer);
+    try {
+        const store = req.customer
+            ? await dbGetAsync(
+                "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons FROM stores WHERE id = ?",
+                [req.customer.storeId]
+            )
+            : (requestedPhone
+                ? await dbGetAsync(
+                    "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons FROM stores WHERE phone = ?",
+                    [requestedPhone]
+                )
+                : null);
+
+        if (!store) return res.status(404).json({ error: 'بيانات التاجر غير موجودة' });
+
+        const orders = await dbAllAsync(
+            `SELECT id, order_number, total_amount, total_cartons, returned_amount, status, payment_method, created_at
+             FROM orders
+             WHERE store_id = ?
+             ORDER BY id DESC
+             LIMIT 100`,
+            [store.id]
+        );
+
+        let totalSpent = 0;
+        let activeOrdersCount = 0;
+        const entries = (orders || []).map(o => {
+            const st = String(o.status || '');
+            const isCancelled = st.includes('ملغ');
+            const isDelivered = st.includes('تسليم');
+            if (!isCancelled) {
+                totalSpent += Math.max(0, (parseFloat(o.total_amount) || 0) - (parseFloat(o.returned_amount) || 0));
+                if (!isDelivered) activeOrdersCount += 1;
+            }
+            return {
+                entry_type: 'order',
+                ref_id: o.id,
+                title: `فاتورة #${o.order_number || o.id}`,
+                subtitle: `${o.payment_method || 'كاش عند الاستلام'} • ${o.total_cartons || 0} كرتونة • ${o.status || ''}`,
+                amount: parseFloat(o.total_amount) || 0,
+                created_at: o.created_at
+            };
+        });
+
+        const summary = {
+            store_name: store.store_name,
+            phone: store.phone,
+            address_details: store.address_details || '',
+            total_orders_count: (orders || []).length,
+            active_orders_count: activeOrdersCount,
+            total_spent: Math.round(totalSpent * 100) / 100
+        };
+
+        if (isVerified) {
+            const creditLimit = parseFloat(store.credit_limit) || 0;
+            const currentDebt = parseFloat(store.current_debt) || 0;
+            const walletBalance = parseFloat(store.wallet_balance) || 0;
+            const monthlyTarget = parseInt(store.monthly_target_cartons, 10) || 0;
+            const achievedTarget = parseInt(store.achieved_target_cartons, 10) || 0;
+
+            summary.wallet_balance = walletBalance;
+            summary.credit_limit = creditLimit;
+            summary.current_debt = currentDebt;
+            summary.available_credit = Math.max(0, Math.round((creditLimit - currentDebt) * 100) / 100);
+            summary.monthly_target_cartons = monthlyTarget;
+            summary.achieved_target_cartons = achievedTarget;
+            summary.target_progress = monthlyTarget > 0 ? Math.min(1, achievedTarget / monthlyTarget) : 0;
+
+            const txs = await dbAllAsync(
+                "SELECT id, type, amount, description, created_at FROM wallet_transactions WHERE store_id = ? ORDER BY id DESC LIMIT 100",
+                [store.id]
+            );
+            (txs || []).forEach(t => {
+                entries.push({
+                    entry_type: 'wallet',
+                    ref_id: t.id,
+                    title: t.type || 'حركة محفظة',
+                    subtitle: t.description || '',
+                    amount: parseFloat(t.amount) || 0,
+                    created_at: t.created_at
+                });
+            });
+        }
+
+        entries.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+        return res.json({
+            success: true,
+            verified: isVerified,
+            summary,
+            entries,
+            notice: isVerified ? null : 'حسابك نشط للطلبات كاش عند الاستلام. تفاصيل المحفظة والآجل وكشفها المالي تتاح بعد توثيق الحساب وتفعيله من الإدارة.'
+        });
+    } catch (err) {
+        console.error('[Customer Statement Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحميل كشف الحساب حالياً' });
+    }
 });
 
 // 14.2.1 سداد دفعة من المديونية والآجل (محمي بصلاحيات الإدارة)
@@ -2975,6 +3094,41 @@ app.put('/api/admin/customers/:id/password', requireAdminAuth, (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json({ success: true, message: `تم تحديث كلمة مرور التاجر بنجاح إلى: (${cleanPassword})` });
     });
+});
+
+// 15.10.1 تعيين أو تصفير رمز PIN للتاجر من لوحة الإدارة (محمي)
+app.put('/api/admin/customers/:id/pin', requireAdminAuth, async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (isNaN(id) || id <= 0) {
+        return res.status(400).json({ error: 'معرف التاجر غير صالح' });
+    }
+    const isReset = Boolean(req.body && req.body.reset === true);
+    const rawPin = String((req.body && req.body.pin) || '').trim();
+    if (!isReset && !/^\d{4,6}$/.test(rawPin)) {
+        return res.status(400).json({ error: 'يرجى إدخال رمز PIN مكون من 4 إلى 6 أرقام' });
+    }
+
+    try {
+        const store = await dbGetAsync("SELECT id, phone, store_name FROM stores WHERE id = ?", [id]);
+        if (!store) {
+            return res.status(404).json({ error: 'بيانات التاجر غير موجودة' });
+        }
+        const nextHash = isReset ? '' : hashCustomerPin(rawPin);
+        await dbRunAsync("UPDATE stores SET pin_hash = ? WHERE id = ?", [nextHash, id]);
+        if (store.phone) {
+            pinLoginAttemptsByPhone.delete(normalizePhone(store.phone));
+        }
+        return res.json({
+            success: true,
+            has_pin: !isReset,
+            message: isReset
+                ? `تم تصفير رمز PIN للتاجر "${store.store_name}" بنجاح.`
+                : `تم تعيين رمز PIN جديد للتاجر "${store.store_name}" بنجاح.`
+        });
+    } catch (err) {
+        console.error('[Admin Customer PIN Update Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحديث رمز PIN حالياً' });
+    }
 });
 
 // =========================================================================

@@ -4485,7 +4485,10 @@ ${itemsText}
             tbody.innerHTML = list.map(s => `
                 <tr>
                     <td><strong>${escapeHtml(s.store_name)}</strong><br><small style="color:var(--slate-400);">${escapeHtml(s.owner_name)}</small></td>
-                    <td>${escapeHtml(s.phone)}</td>
+                    <td>
+                        ${escapeHtml(s.phone)}
+                        <br><small style="display:inline-block; margin-top:2px; padding:1px 6px; border-radius:999px; font-weight:800; font-size:0.7rem; background:${s.has_pin ? '#dcfce7' : '#fef3c7'}; color:${s.has_pin ? '#166534' : '#92400e'};">${s.has_pin ? 'PIN مفعّل' : 'بدون PIN'}</small>
+                    </td>
                     <td>${escapeHtml(s.zone_name || 'كفر حمزة')}</td>
                     <td style="color:#2563eb; font-weight:800;">${s.credit_limit || 0} ج.م</td>
                     <td style="color:${(s.current_debt || 0) > 0 ? 'var(--danger)' : 'var(--brand-green-dark)'}; font-weight:800;">${s.current_debt || 0} ج.م</td>
@@ -4502,6 +4505,9 @@ ${itemsText}
                             <button type="button" onclick="openWalletCreditModal(${s.id})" title="شحن محفظة / صرف بونص كاش باك" style="padding:4px 8px; background:#8b5cf6; color:#fff; border:none; border-radius:6px; cursor:pointer;">
                                 <i class="fa-solid fa-wallet"></i> شحن
                             </button>
+                            <button type="button" onclick="manageCustomerPin(${s.id}, ${JSON.stringify(String(s.store_name || ''))}, ${Boolean(s.has_pin)})" title="تعيين أو تصفير رمز PIN للتاجر" style="padding:4px 8px; background:#0f172a; color:#fff; border:none; border-radius:6px; cursor:pointer;">
+                                <i class="fa-solid fa-key"></i> PIN
+                            </button>
                             <button type="button" onclick="openEditCustomerModal(${s.id}, '${escapeHtml(s.store_name)}', ${s.credit_limit || 0}, ${s.wallet_balance || 0}, ${s.monthly_target_cartons || 0})" style="padding:4px 8px; background:var(--brand-green); color:#fff; border:none; border-radius:6px; cursor:pointer;">
                                 <i class="fa-solid fa-pen-to-square"></i> تعديل
                             </button>
@@ -4509,6 +4515,39 @@ ${itemsText}
                     </td>
                 </tr>
             `).join('');
+        }
+
+        async function manageCustomerPin(customerId, storeName, hasPin) {
+            const promptMsg = hasPin
+                ? `إدارة رمز PIN للمحل: ${storeName}\n\n• اكتب رمز PIN جديد (4 إلى 6 أرقام) لتغييره.\n• أو اكتب 0 لتصفير/إلغاء الرمز الحالي.`
+                : `تعيين رمز PIN جديد للمحل: ${storeName}\n\nاكتب رمز من 4 إلى 6 أرقام (يعطى للتاجر للدخول برقم موبايله):`;
+            const input = prompt(promptMsg, '');
+            if (input === null) return;
+            const trimmed = input.trim();
+            const isReset = hasPin && trimmed === '0';
+            if (!isReset && !/^\d{4,6}$/.test(trimmed)) {
+                alert('يرجى إدخال رمز PIN مكون من 4 إلى 6 أرقام فقط.');
+                return;
+            }
+            const confirmMsg = isReset
+                ? `تأكيد تصفير رمز PIN للتاجر "${storeName}"؟`
+                : `تأكيد تعيين رمز PIN جديد للتاجر "${storeName}"؟`;
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/customers/${customerId}/pin`, {
+                    method: 'PUT',
+                    headers: Object.assign({ 'Content-Type': 'application/json' }, getAdminAuthHeaders()),
+                    body: JSON.stringify(isReset ? { reset: true } : { pin: trimmed })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'تعذر تحديث رمز PIN');
+                alert('✅ ' + (data.message || 'تم تحديث رمز PIN بنجاح'));
+                if (typeof loadCustomersTable === 'function') loadCustomersTable();
+                else if (typeof loadCustomers === 'function') loadCustomers();
+            } catch (err) {
+                alert('❌ ' + err.message);
+            }
         }
 
         let currentStatementCustomerId = null;
