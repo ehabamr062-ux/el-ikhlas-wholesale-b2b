@@ -2649,6 +2649,14 @@ app.post('/api/admin/backups/create', requireAdminAuth, async (req, res) => {
     });
 });
 
+// 14.3 قائمة الكوبونات للإدارة فقط (محمية، لا تظهر للتجار)
+app.get('/api/admin/coupons', requireAdminAuth, (req, res) => {
+    db.all("SELECT * FROM coupons ORDER BY id DESC", (err, rows) => {
+        if (err) return res.status(500).json({ error: err.message });
+        res.json(rows || []);
+    });
+});
+
 // 14.3 إضافة كوبون جديد من لوحة الإدارة (محمي)
 app.post('/api/admin/coupons', requireAdminAuth, (req, res) => {
     const { code, discount_amount, discount_type, min_order_amount, description, expires_at } = req.body;
@@ -2662,7 +2670,7 @@ app.post('/api/admin/coupons', requireAdminAuth, (req, res) => {
                  VALUES (?, ?, ?, ?, ?, ?, 1)`;
     db.run(sql, [cleanCode, cleanAmount, discount_type || 'fixed', parseFloat(min_order_amount) || 1000, sanitizeText(description, 200), expires_at || '2026-12-31'], function(err) {
         if (err) return res.status(500).json({ error: err.message });
-        res.json({ success: true, id: this.lastID, message: 'تمت إضافة الكوبون بنجاح ويظهر الآن لجميع التجار في التطبيق!' });
+        res.json({ success: true, id: this.lastID, message: 'تمت إضافة الكوبون بنجاح، وهو سري ولا يظهر للتجار؛ ابعت الكود لمن تريد فقط.' });
     });
 });
 

@@ -4318,7 +4318,7 @@ ${itemsText}
             const tbody = document.getElementById('couponsTableBody');
             if (!tbody) return;
             try {
-                const res = await fetch(`${API_BASE}/api/coupons`);
+                const res = await fetch(`${API_BASE}/api/admin/coupons`, { headers: getAdminAuthHeaders() });
                 const coupons = await res.json();
                 tbody.innerHTML = '';
                 if (!coupons.length) {
