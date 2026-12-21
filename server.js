@@ -1042,13 +1042,14 @@ app.post('/api/driver/login', checkLoginRateLimit, (req, res) => {
     }
 });
 
-app.post('/api/driver/verify', (req, res) => {
+app.post('/api/driver/verify', async (req, res) => {
     const token = (req.body && req.body.token) || extractBearerToken(req);
     const payload = verifySignedToken(token);
-    if (payload && (payload.role === 'driver' || payload.role === 'admin')) {
+    const liveRole = payload ? await resolveLiveRole(payload) : '';
+    if (payload && (liveRole === 'driver' || liveRole === 'admin')) {
         return res.json({
             valid: true,
-            driver: { name: payload.name || 'سائق التوزيع', vehicle: payload.vehicle || 'تروسيكل 1', role: payload.role }
+            driver: { name: payload.liveName || payload.name || 'سائق التوزيع', vehicle: payload.vehicle || 'تروسيكل 1', role: liveRole }
         });
     }
     return res.status(401).json({ valid: false });
@@ -1595,12 +1596,17 @@ app.get('/api/products/best-sellers', (req, res) => {
 });
 
 // 5. Add New Product (محمي بصلاحيات الإدارة)
-app.post('/api/products', requireRoles('warehouse'), (req, res) => {
+app.post('/api/products', requireRoles('warehouse'), async (req, res) => {
     const { category_id, name, brand, barcode, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
     if (!name || wholesale_price === undefined || isNaN(parseFloat(wholesale_price))) {
         return res.status(400).json({ error: "اسم الصنف وسعر الجملة مطلوبان" });
     }
 
+    const cleanBarcode = sanitizeText(String(barcode || ''), 64);
+    if (cleanBarcode) {
+        const dup = await dbGetAsync("SELECT id, name FROM products WHERE barcode = ? LIMIT 1", [cleanBarcode]).catch(() => null);
+        if (dup) return res.status(409).json({ error: `الباركود مستخدم أصلاً في منتج «${dup.name}»، غيّر الباركود أو عدّل المنتج الموجود` });
+    }
     const cleanName = sanitizeText(name, 100);
     const cleanBrand = sanitizeText(brand, 50);
     const cleanUnit = sanitizeText(unit_description, 50) || 'كرتونة';
@@ -1615,7 +1621,7 @@ app.post('/api/products', requireRoles('warehouse'), (req, res) => {
         parseInt(category_id, 10) || 1,
         cleanName,
         cleanBrand,
-        sanitizeText(String(barcode||''),64),
+        cleanBarcode,
         cleanUnit,
         parseInt(pieces_per_carton, 10) || 1,
         parseFloat(wholesale_price),
@@ -3387,7 +3393,7 @@ app.delete('/api/admin/brands/:id', requireRoles('warehouse'), (req, res) => {
 // =========================================================================
 // 15.3 تسجيل فواتير المشتريات من المصانع وزيادة المخزون الفوري
 // =========================================================================
-app.get('/api/admin/purchases', requireRoles('accountant'), (req, res) => {
+app.get('/api/admin/purchases', requireRoles('warehouse','accountant'), (req, res) => {
     const sql = `
         SELECT pur.*, p.name as product_name, p.unit_description
         FROM purchases pur
