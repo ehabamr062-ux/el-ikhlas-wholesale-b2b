@@ -2172,6 +2172,18 @@
                             <label class="form-label">هاتف خدمة العملاء:</label>
                             <input type="text" id="setContactPhone" class="form-input" placeholder="010xxxxxxxx">
                         </div>
+                        <div class="form-group">
+                            <label class="form-label">نقاط الولاء لكل 100 ج.م:</label>
+                            <input type="number" id="setLoyaltyPer100" class="form-input" min="0" step="0.5" placeholder="1">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">قيمة النقطة (ج.م):</label>
+                            <input type="number" id="setLoyaltyPointValue" class="form-input" min="0.01" step="0.25" placeholder="1">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">أقصى استبدال نقاط (% من الطلب):</label>
+                            <input type="number" id="setLoyaltyMaxPct" class="form-input" min="0" max="100" placeholder="20">
+                        </div>
                         <div class="form-group" style="grid-column:1 / -1;">
                             <label class="form-label">المقر الرئيسي / العنوان:</label>
                             <input type="text" id="setHeadquarters" class="form-input" placeholder="العنوان الرسمي للمخزن">
@@ -2181,7 +2193,14 @@
                         <button class="btn-action" onclick="saveStoreSettings()"><i class="fa-solid fa-check"></i> حفظ وتطبيق على تطبيق التاجر فوراً</button>
                         <button class="btn-action" style="background:#0284c7;" onclick="triggerTelegramBackup()"><i class="fa-brands fa-telegram"></i> إرسال نسخة احتياطية إلى تليجرام</button>
                         <button type="button" class="btn-action" style="background:#334155;" onclick="downloadDatabaseBackup()"><i class="fa-solid fa-download"></i> تنزيل نسخة SQLite</button>
+                        <button type="button" class="btn-action" style="background:#0f766e;" onclick="downloadLatestBackup()"><i class="fa-solid fa-clock-rotate-left"></i> تنزيل أحدث نسخة محفوظة</button>
+                        <label class="btn-action" style="background:#b45309; cursor:pointer;"><i class="fa-solid fa-upload"></i> استعادة نسخة مرفوعة
+                            <input type="file" id="restoreBackupFile" accept=".sqlite" style="display:none;" onchange="restoreBackupFromFile(event)">
+                        </label>
+                        <button type="button" class="btn-action" style="background:#16a34a;" onclick="loadWhatsAppNotifications()"><i class="fa-brands fa-whatsapp"></i> إشعارات واتساب المعلقة</button>
                     </div>
+                    <div id="backupRestoreMsg" style="margin-top:10px; font-size:0.85rem; font-weight:800;"></div>
+                    <div id="whatsappNotificationsBox" style="margin-top:12px;"></div>
                 </div>
             </section>
 
@@ -2769,6 +2788,19 @@
                     <div class="form-group">
                         <label class="form-label">كلمة مرور التاجر الجديدة:</label>
                         <input type="text" id="editCustPassword" class="form-input" placeholder="كلمة سر جديدة">
+                    </div>
+                </div>
+                <div style="margin-top:14px; padding:12px; border:1px dashed #f59e0b; border-radius:12px; background:#fffbeb;">
+                    <div style="font-weight:900; color:#92400e; margin-bottom:8px;">⭐ أسعار خاصة لهذا التاجر فقط</div>
+                    <div id="merchantPricesList" style="font-size:0.82rem; margin-bottom:8px;">جاري التحميل...</div>
+                    <div style="display:grid; grid-template-columns:1fr 110px auto; gap:6px;">
+                        <select id="merchantPriceProduct" class="form-input"></select>
+                        <input type="number" id="merchantPriceValue" class="form-input" min="0" step="0.5" placeholder="السعر الخاص">
+                        <button type="button" class="btn-action" onclick="saveMerchantPrice()">حفظ السعر</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:110px auto; gap:6px; margin-top:10px;">
+                        <input type="number" id="merchantLoyaltyDelta" class="form-input" step="1" placeholder="+/- نقاط">
+                        <button type="button" class="btn-action" style="background:#b45309;" onclick="adjustMerchantLoyalty()">تعديل نقاط الولاء</button>
                     </div>
                 </div>
                 <button class="btn-action" onclick="saveCustomerAccountChanges()" style="width:100%; justify-content:center; margin-top:10px; padding:12px;">
@@ -3878,7 +3910,7 @@
                         <td><i class="fa-solid fa-location-dot" style="color:var(--secondary); font-size:0.8rem;"></i> ${escapeHtml(o.zone_name || 'كفر حمزة')}</td>
                         <td><strong>${o.total_cartons}</strong> كرتونة</td>
                         <td style="font-weight: 800; color: var(--brand-green-dark);">${Number(o.total_amount).toLocaleString('ar-EG')} ج.م</td>
-                        <td><small>${escapeHtml(o.delivery_slot || 'مسائي')}</small></td>
+                        <td><small>${o.scheduled_date ? '📅 ' + escapeHtml(o.scheduled_date) + ' ' : ''}${escapeHtml(o.delivery_slot || 'مسائي')}</small></td>
                         <td><span class="badge-status ${badgeClass}">${escapeHtml(o.status)}</span></td>
                         <td style="display: flex; gap: 6px; align-items: center;">
                             <button type="button" onclick="openThermalReceiptModal(${o.id})" title="طباعة الفاتورة الحرارية 80mm" style="padding: 5px 9px; background: #3b82f6; color: white; border: none; border-radius: 6px; cursor: pointer;">
@@ -3886,6 +3918,9 @@
                             </button>
                             <button type="button" onclick="shareOrderViaWhatsApp(${o.id})" title="إرسال الفاتورة عبر الواتساب للتاجر" style="padding: 5px 9px; background: #22c55e; color: white; border: none; border-radius: 6px; cursor: pointer;">
                                 <i class="fa-brands fa-whatsapp"></i>
+                            </button>
+                            <button type="button" onclick="openAdminInvoice(${o.id})" title="فاتورة PDF" style="padding: 5px 9px; background: #7c3aed; color: white; border: none; border-radius: 6px; cursor: pointer;">
+                                <i class="fa-solid fa-file-pdf"></i>
                             </button>
                             <select onchange="updateOrderStatus(${o.id}, this.value)" style="padding: 4px 8px; border-radius: 6px; border: 1px solid var(--slate-300); font-size: 0.8rem;">
                                 <option value="">تعديل الحالة...</option>
@@ -4335,6 +4370,10 @@ ${itemsText}
             if (!tbody) return;
             try {
                 const res = await fetch(`${API_BASE}/api/admin/coupons`, { headers: getAdminAuthHeaders() });
+                if (res.status === 401 || res.status === 403) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#b91c1c; font-weight:800;">انتهت جلسة الإدارة، سجّل دخولك مجدداً لعرض الكوبونات</td></tr>';
+                    return;
+                }
                 const coupons = await res.json();
                 tbody.innerHTML = '';
                 if (!coupons.length) {
@@ -5831,6 +5870,9 @@ ${itemsText}
                 if (document.getElementById('setFreeDelivery')) document.getElementById('setFreeDelivery').value = s.freeDeliveryThreshold || 0;
                 if (document.getElementById('setContactPhone')) document.getElementById('setContactPhone').value = s.contactPhone || '';
                 if (document.getElementById('setHeadquarters')) document.getElementById('setHeadquarters').value = s.headquarters || '';
+                if (document.getElementById('setLoyaltyPer100')) document.getElementById('setLoyaltyPer100').value = s.loyaltyPointsPer100EGP ?? 1;
+                if (document.getElementById('setLoyaltyPointValue')) document.getElementById('setLoyaltyPointValue').value = s.loyaltyPointValueEGP ?? 1;
+                if (document.getElementById('setLoyaltyMaxPct')) document.getElementById('setLoyaltyMaxPct').value = s.loyaltyMaxRedeemPercent ?? 20;
             } catch (_) {}
         }
 
@@ -5840,7 +5882,10 @@ ${itemsText}
                 minOrderAmount: document.getElementById('setMinOrder').value,
                 freeDeliveryThreshold: document.getElementById('setFreeDelivery').value,
                 contactPhone: document.getElementById('setContactPhone').value.trim(),
-                headquarters: document.getElementById('setHeadquarters').value.trim()
+                headquarters: document.getElementById('setHeadquarters').value.trim(),
+                loyaltyPointsPer100EGP: document.getElementById('setLoyaltyPer100').value,
+                loyaltyPointValueEGP: document.getElementById('setLoyaltyPointValue').value,
+                loyaltyMaxRedeemPercent: document.getElementById('setLoyaltyMaxPct').value
             };
             try {
                 const res = await fetch(`${API_BASE}/api/admin/settings`, {
@@ -6121,6 +6166,106 @@ ${itemsText}
             }
         }
 
+        async function loadMerchantPrices(customerId) {
+            const box = document.getElementById('merchantPricesList');
+            const sel = document.getElementById('merchantPriceProduct');
+            try {
+                if (sel && (!cachedProducts || !cachedProducts.length)) {
+                    const pr = await fetch(`${API_BASE}/api/products`);
+                    cachedProducts = await pr.json().catch(() => []);
+                }
+                if (sel) sel.innerHTML = (cachedProducts || []).map(p => `<option value="${p.id}">${escapeHtml(p.name)} (${Number(p.wholesale_price||0).toLocaleString('ar-EG')} ج.م)</option>`).join('');
+                const res = await fetch(`${API_BASE}/api/admin/customers/${customerId}/prices`, { headers: getAdminAuthHeaders() });
+                if (res.status === 401 || res.status === 403) { box.innerHTML = '<span style="color:#b91c1c; font-weight:800;">انتهت جلسة الإدارة</span>'; return; }
+                const data = await res.json();
+                const prices = data.prices || [];
+                box.innerHTML = prices.length ? prices.map(x => `<div style="display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed #fde68a;"><span><b>${escapeHtml(x.product_name)}</b>: ${Number(x.price).toLocaleString('ar-EG')} ج.م <small style="color:#92400e;">(بدل ${Number(x.base_price).toLocaleString('ar-EG')})</small></span><button type="button" onclick="deleteMerchantPrice(${x.product_id})" style="border:none; background:#fee2e2; color:#b91c1c; border-radius:6px; padding:2px 8px; cursor:pointer;">حذف</button></div>`).join('')
+                    : 'لا توجد أسعار خاصة لهذا التاجر بعد';
+            } catch (_) { if (box) box.textContent = 'تعذر تحميل الأسعار الخاصة'; }
+        }
+        async function saveMerchantPrice() {
+            const id = document.getElementById('editCustId').value;
+            const product_id = document.getElementById('merchantPriceProduct').value;
+            const price = document.getElementById('merchantPriceValue').value;
+            const res = await fetch(`${API_BASE}/api/admin/customers/${id}/prices`, {
+                method: 'PUT', headers: getAdminAuthHeaders(), body: JSON.stringify({ product_id, price })
+            });
+            const data = await res.json().catch(() => ({}));
+            alert(data.message || data.error || 'تم الحفظ');
+            if (res.ok) loadMerchantPrices(id);
+        }
+        async function deleteMerchantPrice(productId) {
+            const id = document.getElementById('editCustId').value;
+            await fetch(`${API_BASE}/api/admin/customers/${id}/prices/${productId}`, { method: 'DELETE', headers: getAdminAuthHeaders() });
+            loadMerchantPrices(id);
+        }
+        async function adjustMerchantLoyalty() {
+            const id = document.getElementById('editCustId').value;
+            const points = parseInt(document.getElementById('merchantLoyaltyDelta').value, 10);
+            if (!points) { alert('اكتب عدد نقاط موجب أو سالب'); return; }
+            const res = await fetch(`${API_BASE}/api/admin/customers/${id}/loyalty`, {
+                method: 'POST', headers: getAdminAuthHeaders(), body: JSON.stringify({ points })
+            });
+            const data = await res.json().catch(() => ({}));
+            alert(res.ok ? `✅ رصيد نقاط التاجر الآن: ${data.points}` : ('❌ ' + (data.error || 'تعذر التعديل')));
+        }
+        async function openAdminInvoice(orderId) {
+            const res = await fetch(`${API_BASE}/api/admin/orders/${orderId}/invoice`, { headers: getAdminAuthHeaders() });
+            if (!res.ok) { alert('تعذر فتح الفاتورة'); return; }
+            const html = await res.text();
+            const w = window.open('', '_blank');
+            if (!w) { alert('اسمح بالنوافذ المنبثقة'); return; }
+            w.document.write(html); w.document.close();
+        }
+        async function downloadLatestBackup() {
+            const res = await fetch(`${API_BASE}/api/admin/backups/latest/download`, { headers: getAdminAuthHeaders() });
+            if (!res.ok) { alert('تعذر تنزيل أحدث نسخة'); return; }
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = 'ikhlas-latest-backup.sqlite';
+            document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+        }
+        async function restoreBackupFromFile(event) {
+            const file = event.target.files && event.target.files[0];
+            const msg = document.getElementById('backupRestoreMsg');
+            if (!file) return;
+            if (!confirm('استعادة النسخة دي هتستبدل قاعدة البيانات الحالية. هيتاخد نسخة أمان الأول. متأكد؟')) { event.target.value=''; return; }
+            msg.textContent = 'جاري فحص النسخة والاستعادة...';
+            try {
+                const buf = await file.arrayBuffer();
+                const res = await fetch(`${API_BASE}/api/admin/backups/restore`, {
+                    method: 'POST',
+                    headers: Object.assign({}, getAdminAuthHeaders(), { 'Content-Type': 'application/octet-stream' }),
+                    body: buf
+                });
+                const data = await res.json().catch(() => ({}));
+                msg.style.color = res.ok ? '#0f766e' : '#b91c1c';
+                msg.textContent = res.ok ? `✅ ${data.message} (نسخة الأمان: ${data.preRestoreBackup})` : `❌ ${data.error || 'فشلت الاستعادة'}`;
+                if (res.ok) setTimeout(() => location.reload(), 1500);
+            } catch (e) { msg.style.color = '#b91c1c'; msg.textContent = '❌ تعذرت الاستعادة: ' + e.message; }
+            event.target.value = '';
+        }
+        async function loadWhatsAppNotifications() {
+            const box = document.getElementById('whatsappNotificationsBox');
+            box.innerHTML = 'جاري التحميل...';
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/whatsapp-notifications`, { headers: getAdminAuthHeaders() });
+                if (res.status === 401 || res.status === 403) { box.innerHTML = '<span style="color:#b91c1c; font-weight:800;">انتهت جلسة الإدارة</span>'; return; }
+                const data = await res.json();
+                const list = data.notifications || [];
+                const head = data.configured ? '✅ واتساب مربوط' : '⚠️ واتساب مش مربوط بعد، الإشعارات محفوظة معلقة';
+                box.innerHTML = `<div style="font-weight:900; margin-bottom:8px;">${head} (${list.length})</div>` +
+                    (list.length ? list.map(n => `<div style="display:flex; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px dashed #e2e8f0; font-size:0.82rem;"><span><b>${escapeHtml(n.store_name || n.phone)}</b> • ${escapeHtml(n.event_type)} • طلب ${escapeHtml(n.order_number || n.order_id)}<br><small style="color:#64748b;">${escapeHtml(n.status)} ${n.error ? '• ' + escapeHtml(n.error) : ''}</small></span>${n.status !== 'sent' ? `<button type="button" onclick="retryWhatsAppNotification(${n.id})" style="border:none; background:#16a34a; color:#fff; border-radius:7px; padding:4px 10px; cursor:pointer; height:fit-content;">إعادة إرسال</button>` : ''}</div>`).join('')
+                    : '<div>لا توجد إشعارات بعد</div>');
+            } catch (_) { box.textContent = 'تعذر تحميل إشعارات واتساب'; }
+        }
+        async function retryWhatsAppNotification(id) {
+            const res = await fetch(`${API_BASE}/api/admin/whatsapp-notifications/${id}/retry`, { method: 'POST', headers: getAdminAuthHeaders() });
+            const data = await res.json().catch(() => ({}));
+            alert(data.message || data.error || 'تمت المحاولة');
+            loadWhatsAppNotifications();
+        }
+
         // تنزيل نسخة احتياطية من قاعدة البيانات بنقرة واحدة (1-Click Database Backup)
         async function downloadDatabaseBackup() {
             try {
@@ -6165,6 +6310,7 @@ ${itemsText}
             const _cust = (cachedCustomers || []).find(c => String(c.id) === String(id));
             document.getElementById('editCustDueDate').value = _cust && _cust.credit_due_date ? String(_cust.credit_due_date).slice(0, 10) : '';
             document.getElementById('editCustomerModal').style.display = 'flex';
+            loadMerchantPrices(id);
         }
 
         async function saveCustomerAccountChanges() {

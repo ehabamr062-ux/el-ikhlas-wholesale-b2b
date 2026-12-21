@@ -28,6 +28,7 @@ const WA_API_VERSION = process.env.WA_API_VERSION || 'v21.0';
 const WA_API_URL = process.env.WA_API_URL || '';
 const WA_OTP_TEMPLATE_NAME = process.env.WA_OTP_TEMPLATE_NAME || '';
 const WA_TEMPLATE_LANG = process.env.WA_TEMPLATE_LANG || 'ar';
+const WA_ORDER_TEMPLATE_NAME = process.env.WA_ORDER_TEMPLATE_NAME || '';
 
 function isWhatsAppProviderConfigured() {
     const token = process.env.WA_API_TOKEN || WA_API_TOKEN;
@@ -234,11 +235,13 @@ const backupDir = process.env.BACKUP_DIR
     ? path.resolve(process.env.BACKUP_DIR)
     : path.join(dbDir, 'backups');
 const BACKUP_RETENTION_DAYS = Math.max(1, parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 14);
+const BACKUP_KEEP_COUNT = Math.max(1, parseInt(process.env.BACKUP_KEEP_COUNT, 10) || 14);
+const BACKUP_INTERVAL_HOURS = Math.max(1, parseFloat(process.env.BACKUP_INTERVAL_HOURS) || 24);
 const BACKUP_FILE_RE = /^ikhlas_backup_[\w-]+\.sqlite$/;
 
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
 if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-const db = new sqlite3.Database(dbPath);
+let db = new sqlite3.Database(dbPath);
 
 function verifySqliteFile(filePath) {
     return new Promise((resolve) => {
@@ -266,6 +269,10 @@ function pruneOldBackups() {
                 fs.unlinkSync(full);
             }
         }
+        const remaining = listLocalBackups();
+        remaining.slice(BACKUP_KEEP_COUNT).forEach((b) => {
+            try { fs.unlinkSync(path.join(backupDir, b.filename)); } catch (_) {}
+        });
     } catch (e) {
         console.warn('[Backup Prune]', e.message);
     }
@@ -359,7 +366,7 @@ if (process.env.DISABLE_AUTO_BACKUP !== '1') {
     }, 15000).unref();
     setInterval(() => {
         createLocalDatabaseBackup('نسخة احتياطية يومية تلقائية');
-    }, 24 * 60 * 60 * 1000).unref();
+    }, BACKUP_INTERVAL_HOURS * 60 * 60 * 1000).unref();
 }
 if (process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID) {
     setInterval(() => { backupDatabaseToTelegram('نسخة احتياطية تلقائية كل 6 ساعات'); }, 6 * 60 * 60 * 1000).unref();
@@ -419,7 +426,12 @@ function initDatabase() {
             "ALTER TABLE orders ADD COLUMN rating INTEGER",
             "ALTER TABLE orders ADD COLUMN rating_note TEXT DEFAULT ''",
             "ALTER TABLE orders ADD COLUMN rated_at DATETIME",
-            "ALTER TABLE offers ADD COLUMN ends_at DATETIME"
+            "ALTER TABLE offers ADD COLUMN ends_at DATETIME",
+            "ALTER TABLE stores ADD COLUMN loyalty_points INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN scheduled_date TEXT",
+            "ALTER TABLE orders ADD COLUMN loyalty_points_redeemed INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN loyalty_discount REAL DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN loyalty_points_earned INTEGER DEFAULT 0"
         ];
 
         db.serialize(() => {
@@ -438,6 +450,53 @@ function initDatabase() {
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`);
             db.run("CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id)");
+            db.run(`CREATE TABLE IF NOT EXISTS merchant_prices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id INTEGER NOT NULL REFERENCES stores(id),
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                price REAL NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(store_id, product_id)
+            )`);
+            db.run("CREATE INDEX IF NOT EXISTS idx_merchant_prices_store ON merchant_prices(store_id)");
+            db.run(`CREATE TABLE IF NOT EXISTS loyalty_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id INTEGER NOT NULL REFERENCES stores(id),
+                order_id INTEGER REFERENCES orders(id),
+                type TEXT NOT NULL,
+                points INTEGER NOT NULL,
+                balance_after INTEGER,
+                description TEXT DEFAULT '',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`);
+            db.run("CREATE INDEX IF NOT EXISTS idx_loyalty_tx_store ON loyalty_transactions(store_id)");
+            db.run(`CREATE TABLE IF NOT EXISTS whatsapp_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER REFERENCES orders(id),
+                store_id INTEGER REFERENCES stores(id),
+                phone TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                error TEXT DEFAULT '',
+                attempts INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                sent_at DATETIME,
+                UNIQUE(order_id, event_type)
+            )`);
+            db.run(`CREATE TABLE IF NOT EXISTS driver_locations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                driver_key TEXT NOT NULL,
+                driver_name TEXT DEFAULT '',
+                order_id INTEGER REFERENCES orders(id),
+                lat REAL NOT NULL,
+                lng REAL NOT NULL,
+                speed REAL DEFAULT 0,
+                heading REAL DEFAULT 0,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`);
+            db.run("CREATE INDEX IF NOT EXISTS idx_driver_locations_order ON driver_locations(order_id, updated_at)");
 
             // Create order_returns table if not exists
             db.run(`CREATE TABLE IF NOT EXISTS order_returns (
@@ -1371,6 +1430,9 @@ app.get('/api/config', (req, res) => {
             storeName: baseCfg.appName || "الإخلاص للجملة والتوزيع",
             minOrderAmount: (baseCfg.delivery && baseCfg.delivery.minOrderAmountEGP) || 1500,
             freeDeliveryThreshold: (baseCfg.delivery && baseCfg.delivery.freeDeliveryThresholdEGP) || 2500,
+            loyaltyPointsPer100EGP: 1,
+            loyaltyPointValueEGP: 1,
+            loyaltyMaxRedeemPercent: 20,
             headquarters: "",
             contactPhone: ""
         };
@@ -1397,19 +1459,43 @@ app.get('/api/zones', (req, res) => {
     });
 });
 
-// 4. Products List
-app.get('/api/products', (req, res) => {
-    const query = `
-        SELECT p.*, c.name as category_name, c.icon as category_icon 
-        FROM products p
-        LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.is_available = 1
-        ORDER BY p.id ASC
-    `;
-    db.all(query, (err, rows) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json(rows);
-    });
+// 4. Products List (سعر خاص للتاجر المسجل فقط، من غير كشف أسعار غيره)
+app.get('/api/products', async (req, res) => {
+    try {
+        const rows = await dbAllAsync(`
+            SELECT p.*, c.name as category_name, c.icon as category_icon
+            FROM products p
+            LEFT JOIN categories c ON p.category_id = c.id
+            WHERE p.is_available = 1
+            ORDER BY p.id ASC
+        `);
+        const payload = verifySignedToken(extractBearerToken(req));
+        const storeId = payload && payload.role === 'customer' && payload.storeId ? payload.storeId : null;
+        if (!storeId) return res.json(rows);
+        const [specials, settings] = await Promise.all([
+            dbAllAsync("SELECT product_id, price FROM merchant_prices WHERE store_id = ?", [storeId]).catch(() => []),
+            getSystemSettingsMap()
+        ]);
+        const specialMap = {};
+        (specials || []).forEach(r => { specialMap[r.product_id] = parseFloat(r.price); });
+        const tier = await merchantTierDiscountPercent(storeId, settings);
+        const out = rows.map(r => {
+            const base = parseFloat(r.wholesale_price) || 0;
+            const hasSpecial = specialMap[r.id] !== undefined && isFinite(specialMap[r.id]);
+            const effective = hasSpecial ? specialMap[r.id]
+                : Math.round(base * (1 - tier.percent / 100) * 100) / 100;
+            return Object.assign({}, r, {
+                base_wholesale_price: base,
+                wholesale_price: effective,
+                merchant_price: hasSpecial ? effective : null,
+                tier_discount_percent: hasSpecial ? 0 : tier.percent,
+                is_special_price: hasSpecial
+            });
+        });
+        return res.json(out);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
 });
 
 // 4.1 Best Selling Products (read-only public summary for storefront)
@@ -1529,7 +1615,8 @@ app.get('/api/orders', requireAdminAuth, (req, res) => {
         FROM orders o
         LEFT JOIN zones z ON o.zone_id = z.id
         LEFT JOIN stores s ON o.store_id = s.id
-        ORDER BY o.id DESC
+        ORDER BY CASE WHEN o.scheduled_date IS NOT NULL AND o.status NOT LIKE '%تسليم%' AND o.status NOT LIKE '%ملغ%' THEN 0 ELSE 1 END,
+                 o.scheduled_date ASC, o.id DESC
     `;
     db.all(sql, (err, orders) => {
         if (err) return res.status(500).json({ error: err.message });
@@ -1614,9 +1701,118 @@ class HttpError extends Error {
     }
 }
 
+// ===== مساعدات الأسعار الخاصة والولاء وإشعارات واتساب والفواتير =====
+function escapeHtmlServer(v) {
+    return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+async function getSystemSettingsMap() {
+    const rows = await dbAllAsync("SELECT setting_key, setting_value FROM system_settings").catch(() => []);
+    const map = {};
+    (rows || []).forEach(r => { map[r.setting_key] = r.setting_value; });
+    return map;
+}
+function loyaltyConfig(settings) {
+    const num = (k, d) => { const v = parseFloat(settings && settings[k]); return isFinite(v) && v >= 0 ? v : d; };
+    return {
+        pointsPer100: num('loyaltyPointsPer100EGP', 1),
+        pointValue: Math.max(0.01, num('loyaltyPointValueEGP', 1)),
+        maxRedeemPercent: Math.min(100, num('loyaltyMaxRedeemPercent', 20))
+    };
+}
+async function merchantTierDiscountPercent(storeId, settings) {
+    const row = await dbGetAsync(
+        "SELECT COALESCE(SUM(total_amount - COALESCE(returned_amount,0)),0) AS spent FROM orders WHERE store_id = ? AND status LIKE '%تسليم%'",
+        [storeId]
+    ).catch(() => null);
+    const spent = row ? (parseFloat(row.spent) || 0) : 0;
+    const num = (k, d) => { const v = parseFloat(settings && settings[k]); return isFinite(v) && v >= 0 ? v : d; };
+    if (spent >= num('tier3ThresholdEGP', 50000)) return { percent: Math.min(50, num('tier3DiscountPercent', 3)), spent };
+    if (spent >= num('tier2ThresholdEGP', 20000)) return { percent: Math.min(50, num('tier2DiscountPercent', 2)), spent };
+    if (spent >= num('tier1ThresholdEGP', 10000)) return { percent: Math.min(50, num('tier1DiscountPercent', 1)), spent };
+    return { percent: 0, spent };
+}
+async function sendWhatsAppMessage(normalizedPhone, message, templateParams) {
+    const token = process.env.WA_API_TOKEN || WA_API_TOKEN;
+    const phoneId = process.env.WA_PHONE_NUMBER_ID || WA_PHONE_NUMBER_ID;
+    const apiVersion = process.env.WA_API_VERSION || WA_API_VERSION;
+    const customUrl = process.env.WA_API_URL || WA_API_URL;
+    const templateName = process.env.WA_ORDER_TEMPLATE_NAME || WA_ORDER_TEMPLATE_NAME;
+    const templateLang = process.env.WA_TEMPLATE_LANG || WA_TEMPLATE_LANG;
+    if (!token || (!customUrl && !phoneId)) return { ok: false, notConfigured: true, error: 'WhatsApp Business API غير مضبوط' };
+    const endpoint = customUrl || `https://graph.facebook.com/${apiVersion}/${phoneId}/messages`;
+    const recipient = toWhatsAppRecipient(normalizePhone(normalizedPhone));
+    const body = templateName
+        ? { messaging_product: 'whatsapp', to: recipient, type: 'template',
+            template: { name: templateName, language: { code: templateLang },
+                components: [{ type: 'body', parameters: (templateParams || [message]).map(t => ({ type: 'text', text: String(t) })) }] } }
+        : { messaging_product: 'whatsapp', to: recipient, type: 'text', text: { body: message } };
+    try {
+        const res = await fetch(endpoint, { method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify(body) });
+        if (!res.ok) return { ok: false, error: (await res.text().catch(() => '')) || `HTTP ${res.status}` };
+        return { ok: true };
+    } catch (e) { return { ok: false, error: e.message }; }
+}
+async function attemptWhatsAppNotification(row) {
+    if (!row) return;
+    if (!isWhatsAppProviderConfigured()) {
+        await dbRunAsync("UPDATE whatsapp_notifications SET status='pending', error='WhatsApp Business API غير مضبوط بعد' WHERE id=?", [row.id]).catch(()=>{});
+        return;
+    }
+    const result = await sendWhatsAppMessage(row.phone, row.message, [row.message]);
+    if (result.ok) {
+        await dbRunAsync("UPDATE whatsapp_notifications SET status='sent', error='', attempts=attempts+1, sent_at=CURRENT_TIMESTAMP WHERE id=?", [row.id]).catch(()=>{});
+    } else {
+        await dbRunAsync("UPDATE whatsapp_notifications SET status=?, error=?, attempts=attempts+1 WHERE id=?",
+            [result.notConfigured ? 'pending' : 'failed', String(result.error || '').slice(0,300), row.id]).catch(()=>{});
+    }
+}
+async function queueOrderWhatsApp(orderId, eventType) {
+    try {
+        const order = await dbGetAsync(
+            `SELECT o.id, o.order_number, o.store_id, o.total_amount, o.status, o.scheduled_date, o.delivery_slot, s.phone, s.store_name
+             FROM orders o JOIN stores s ON s.id=o.store_id WHERE o.id=?`, [orderId]);
+        if (!order || !order.phone) return;
+        const labels = { confirmed: 'تم تأكيد واستلام طلبك', out_for_delivery: 'طلبك خرج للتوصيل', delivered: 'تم تسليم طلبك' };
+        const label = labels[eventType] || 'تحديث على طلبك';
+        const sched = order.scheduled_date ? `\nموعد التوصيل: ${order.scheduled_date} ${order.delivery_slot || ''}` : '';
+        const message = `الإخلاص للجملة والتوزيع\n${label} رقم ${order.order_number}\nالإجمالي: ${Number(order.total_amount||0).toLocaleString('ar-EG')} ج.م${sched}\nشكراً لتعاملك معنا.`;
+        await dbRunAsync(
+            `INSERT OR IGNORE INTO whatsapp_notifications (order_id, store_id, phone, event_type, message, status)
+             VALUES (?, ?, ?, ?, ?, 'pending')`,
+            [order.id, order.store_id, normalizePhone(order.phone), eventType, message]);
+        const row = await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE order_id=? AND event_type=?", [order.id, eventType]);
+        if (row && row.status !== 'sent') await attemptWhatsAppNotification(row);
+    } catch (e) { console.warn('[WhatsApp Queue]', e.message); }
+}
+async function awardLoyaltyForDeliveredOrder(orderId) {
+    try {
+        const settings = await getSystemSettingsMap();
+        const cfg = loyaltyConfig(settings);
+        if (cfg.pointsPer100 <= 0) return 0;
+        return await runInTransaction(async () => {
+            const order = await dbGetAsync("SELECT id, store_id, total_amount, returned_amount, status, loyalty_points_earned FROM orders WHERE id=?", [orderId]);
+            if (!order || !String(order.status||'').includes('تسليم') || Number(order.loyalty_points_earned||0) > 0) return 0;
+            const net = Math.max(0, (parseFloat(order.total_amount)||0) - (parseFloat(order.returned_amount)||0));
+            const points = Math.floor(net / 100 * cfg.pointsPer100);
+            if (points <= 0) return 0;
+            const upd = await dbRunAsync(
+                "UPDATE orders SET loyalty_points_earned=? WHERE id=? AND COALESCE(loyalty_points_earned,0)=0", [points, orderId]);
+            if (!upd.changes) return 0;
+            await dbRunAsync("UPDATE stores SET loyalty_points=COALESCE(loyalty_points,0)+? WHERE id=?", [points, order.store_id]);
+            const st = await dbGetAsync("SELECT loyalty_points FROM stores WHERE id=?", [order.store_id]);
+            await dbRunAsync(
+                "INSERT INTO loyalty_transactions (store_id, order_id, type, points, balance_after, description) VALUES (?,?, 'earn', ?, ?, ?)",
+                [order.store_id, orderId, points, st ? st.loyalty_points : null, `نقاط اكتساب من طلب مسلم #${orderId}`]);
+            return points;
+        });
+    } catch (e) { console.warn('[Loyalty Award]', e.message); return 0; }
+}
+
 // 8. Create New Wholesale Order (مؤمن بـ requireCustomerAuth + SQLite Transaction كاملة + الكوبونات)
 app.post('/api/orders', requireCustomerAuth, async (req, res) => {
-    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes, coupon_code } = req.body || {};
+    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, scheduled_date, loyalty_points_to_redeem, payment_method, paymentMethod, notes, coupon_code } = req.body || {};
 
     if (!items || !Array.isArray(items) || !items.length) {
         return res.status(400).json({ error: "الطلبية فارغة، يرجى إضافة أصناف" });
@@ -1627,6 +1823,17 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
     const safeAddress = sanitizeText(address_details, 200) || 'كفر حمزة';
     const safeNotes = sanitizeText(notes, 300);
     const safeSlot = sanitizeText(delivery_slot, 50) || 'الفترة المسائية';
+    const safeScheduledDate = sanitizeText(scheduled_date, 10) || null;
+    if (safeScheduledDate) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(safeScheduledDate) || isNaN(Date.parse(safeScheduledDate))) {
+            return res.status(400).json({ error: 'تاريخ التوصيل المجدول غير صحيح' });
+        }
+        const todayCairo = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+        if (safeScheduledDate < todayCairo) {
+            return res.status(400).json({ error: 'موعد التوصيل المجدول لازم يكون النهاردة أو بعده، مش في الماضي' });
+        }
+    }
+    const requestedLoyaltyPoints = Math.max(0, parseInt(loyalty_points_to_redeem, 10) || 0);
     const safeMethod = sanitizeText(payment_method || paymentMethod, 50) || 'كاش عند الاستلام';
     const cleanCouponCode = sanitizeText(String(coupon_code || ''), 40).toUpperCase();
     const cleanZoneId = Math.max(1, parseInt(zone_id, 10) || 1);
@@ -1690,6 +1897,12 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             );
             const prodMap = {};
             prodRows.forEach(p => { prodMap[p.id] = p; });
+            const orderSettings = await getSystemSettingsMap();
+            const specialRows = await dbAllAsync(
+                "SELECT product_id, price FROM merchant_prices WHERE store_id = ?", [sId]).catch(() => []);
+            const specialPriceMap = {};
+            (specialRows || []).forEach(r => { specialPriceMap[r.product_id] = parseFloat(r.price); });
+            const tierInfo = await merchantTierDiscountPercent(sId, orderSettings);
 
             // تجميع الكميات لو نفس الصنف اتبعت أكتر من مرة (بدون قص صامت للكمية)
             const qtyByProduct = new Map();
@@ -1725,7 +1938,10 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                     throw new HttpError(400, `عفواً، الكمية المطلوبة من "${prod.name}" (${itQty} كرتونة) أكبر من المخزون المتاح (${availableStock} كرتونة).`);
                 }
 
-                const itPrice = parseFloat(prod.wholesale_price) || 0;
+                const basePrice = parseFloat(prod.wholesale_price) || 0;
+                const itPrice = specialPriceMap[pid] !== undefined && isFinite(specialPriceMap[pid])
+                    ? specialPriceMap[pid]
+                    : Math.round(basePrice * (1 - tierInfo.percent / 100) * 100) / 100;
                 const itCost = parseFloat(prod.cost_price) || (itPrice * 0.92);
 
                 itemsSubtotal += (itPrice * itQty);
@@ -1799,6 +2015,26 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 finalNotes = finalNotes ? `${finalNotes} | ${couponNote}` : couponNote;
             }
 
+            // 2.5.1 استبدال نقاط الولاء داخل نفس المعاملة (خصم ذري يمنع الصرف المزدوج)
+            let loyaltyDiscount = 0;
+            let loyaltyPointsUsed = 0;
+            if (requestedLoyaltyPoints > 0) {
+                const lcfg = loyaltyConfig(orderSettings);
+                const maxByPercent = Math.floor((itemsSubtotal - discountAmount) * lcfg.maxRedeemPercent / 100 / lcfg.pointValue);
+                loyaltyPointsUsed = Math.min(requestedLoyaltyPoints, Math.max(0, maxByPercent));
+                if (loyaltyPointsUsed > 0) {
+                    const updPoints = await dbRunAsync(
+                        "UPDATE stores SET loyalty_points = loyalty_points - ? WHERE id = ? AND COALESCE(loyalty_points,0) >= ?",
+                        [loyaltyPointsUsed, sId, loyaltyPointsUsed]);
+                    if (!updPoints.changes) {
+                        throw new HttpError(400, 'رصيد نقاط الولاء غير كافٍ للاستبدال المطلوب');
+                    }
+                    loyaltyDiscount = Math.round(loyaltyPointsUsed * lcfg.pointValue * 100) / 100;
+                    const loyaltyNote = `استبدال نقاط ولاء: ${loyaltyPointsUsed} نقطة (-${loyaltyDiscount} ج.م)`;
+                    finalNotes = finalNotes ? `${finalNotes} | ${loyaltyNote}` : loyaltyNote;
+                }
+            }
+
             // 2.6 رسوم التوصيل حسب المنطقة (تُعفى تلقائياً عند بلوغ حد التوصيل المجاني)
             const zoneRow = await dbGetAsync("SELECT name, delivery_fee FROM zones WHERE id = ?", [cleanZoneId]);
             const zoneFee = zoneRow ? (parseFloat(zoneRow.delivery_fee) || 0) : 0;
@@ -1809,7 +2045,7 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 finalNotes = finalNotes ? `${finalNotes} | ${feeNote}` : feeNote;
             }
 
-            const totalAmount = Math.max(0, Math.round((itemsSubtotal - discountAmount + deliveryFee) * 100) / 100);
+            const totalAmount = Math.max(0, Math.round((itemsSubtotal - discountAmount - loyaltyDiscount + deliveryFee) * 100) / 100);
 
             // 3. التحقق الصارم من وجود التاجر وسقف الآجل ورصيد المحفظة داخل قفل BEGIN IMMEDIATE
             const storeInfo = await dbGetAsync(
@@ -1845,15 +2081,21 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
 
             const insOrder = await dbRunAsync(
                 `INSERT INTO orders
-                 (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, driver_notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?)`,
-                [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, finalNotes]
+                 (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, scheduled_date, loyalty_points_redeemed, loyalty_discount, driver_notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?, ?, ?, ?)`,
+                [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeScheduledDate, loyaltyPointsUsed, loyaltyDiscount, finalNotes]
             );
             const orderId = insOrder.lastID;
             const orderNum = `IKH-${dateTag}-${String(orderId).padStart(4, '0')}`;
 
             const updNum = await dbRunAsync("UPDATE orders SET order_number = ? WHERE id = ?", [orderNum, orderId]);
             if (updNum.changes !== 1) throw new Error('تعذر تحديث رقم الفاتورة');
+            if (loyaltyPointsUsed > 0) {
+                const stAfter = await dbGetAsync("SELECT loyalty_points FROM stores WHERE id = ?", [sId]);
+                await dbRunAsync(
+                    "INSERT INTO loyalty_transactions (store_id, order_id, type, points, balance_after, description) VALUES (?, ?, 'redeem', ?, ?, ?)",
+                    [sId, orderId, -loyaltyPointsUsed, stAfter ? stAfter.loyalty_points : null, `استبدال نقاط في طلب #${orderNum}`]);
+            }
 
             // 5. تسجيل أصناف الفاتورة وخصم المخزون بشكل ذري ومشروط لكل صنف داخل نفس المعاملة
             for (const it of validatedItems) {
@@ -1908,6 +2150,10 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 freeDeliveryApplied,
                 totalAmount,
                 discountAmount,
+                loyaltyDiscount,
+                loyaltyPointsUsed,
+                scheduledDate: safeScheduledDate,
+                deliverySlot: safeSlot,
                 couponCode: appliedCouponCode,
                 totalCartons,
                 totalCost,
@@ -1918,6 +2164,7 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
 
         // تسجيل أول حدث في سجل تتبع الطلب بعد COMMIT
         recordOrderStatusEvent(result.orderId, 'قيد التجهيز', `تم استلام الطلبية #${result.orderNum} وجاري تجهيزها بالمخزن`);
+        queueOrderWhatsApp(result.orderId, 'confirmed');
 
         // الرد وإرسال إشعار تليجرام بعد نجاح COMMIT فقط
         res.json({
@@ -1929,6 +2176,10 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             freeDeliveryApplied: result.freeDeliveryApplied,
             totalAmount: result.totalAmount,
             discountAmount: result.discountAmount,
+            loyaltyDiscount: result.loyaltyDiscount || 0,
+            loyaltyPointsUsed: result.loyaltyPointsUsed || 0,
+            scheduledDate: result.scheduledDate || null,
+            deliverySlot: result.deliverySlot,
             couponCode: result.couponCode || null,
             totalCartons: result.totalCartons,
             totalCost: result.totalCost,
@@ -2003,6 +2254,8 @@ app.put('/api/orders/:id/status', requireAdminAuth, (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (this.changes === 0) return res.status(404).json({ error: 'الطلبية غير موجودة' });
         recordOrderStatusEvent(id, cleanStatus, cleanNote || `تم تحديث حالة الطلبية إلى: ${cleanStatus}`);
+        if (cleanStatus.includes('خرج') || cleanStatus.includes('توصيل بالتروسيكل')) queueOrderWhatsApp(id, 'out_for_delivery');
+        if (cleanStatus.includes('تسليم')) { queueOrderWhatsApp(id, 'delivered'); awardLoyaltyForDeliveredOrder(id); }
         res.json({ success: true, message: `تم تحديث حالة الطلبية إلى: ${cleanStatus}` });
     });
 });
@@ -2334,12 +2587,12 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
     try {
         const store = req.customer
             ? await dbGetAsync(
-                "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date FROM stores WHERE id = ?",
+                "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date, loyalty_points FROM stores WHERE id = ?",
                 [req.customer.storeId]
             )
             : (requestedPhone
                 ? await dbGetAsync(
-                    "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date FROM stores WHERE phone = ?",
+                    "SELECT id, store_name, owner_name, phone, zone_id, address_details, credit_limit, current_debt, wallet_balance, monthly_target_cartons, achieved_target_cartons, lat, lng, credit_due_date, loyalty_points FROM stores WHERE phone = ?",
                     [requestedPhone]
                 )
                 : null);
@@ -2384,7 +2637,8 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
             total_spent: Math.round(totalSpent * 100) / 100,
             lat: store.lat ?? null,
             lng: store.lng ?? null,
-            credit_due_date: store.credit_due_date || null
+            credit_due_date: store.credit_due_date || null,
+            loyalty_points: store.loyalty_points || 0
         };
 
         if (isVerified) {
@@ -2498,14 +2752,20 @@ app.get('/api/admin/low-stock', requireAdminAuth, (req, res) => {
 app.get('/api/admin/reports/summary', requireAdminAuth, async (req, res) => {
     try {
         const notCancelled = "status NOT LIKE '%ملغ%'";
+        // created_at محفوظ UTC؛ نحوّله لتوقيت القاهرة حتى طلبات بعد نص الليل تتحسب على يومها الصح
+        const cairoNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Africa/Cairo' }));
+        const offsetMin = Math.round((cairoNow.getTime() - Date.now()) / 60000);
+        const mod = `${offsetMin >= 0 ? '+' : ''}${offsetMin} minutes`;
+        const cairoDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+        const cairoMonth = cairoDate.slice(0, 7);
         const today = await dbGetAsync(
             `SELECT COALESCE(SUM(total_amount - COALESCE(returned_amount,0)),0) AS sales,
                     COALESCE(SUM(net_profit),0) AS profit, COUNT(*) AS orders_count
-             FROM orders WHERE ${notCancelled} AND date(created_at) = date('now','localtime')`);
+             FROM orders WHERE ${notCancelled} AND date(created_at, ?) = ?`, [mod, cairoDate]);
         const month = await dbGetAsync(
             `SELECT COALESCE(SUM(total_amount - COALESCE(returned_amount,0)),0) AS sales,
                     COALESCE(SUM(net_profit),0) AS profit, COUNT(*) AS orders_count
-             FROM orders WHERE ${notCancelled} AND strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')`);
+             FROM orders WHERE ${notCancelled} AND strftime('%Y-%m', created_at, ?) = ?`, [mod, cairoMonth]);
         const topProduct = await dbGetAsync(
             `SELECT p.id, p.name, SUM(oi.quantity_cartons) AS total_qty, SUM(oi.subtotal) AS total_sales
              FROM order_items oi JOIN products p ON p.id = oi.product_id
@@ -2526,8 +2786,8 @@ app.get('/api/admin/reports/summary', requireAdminAuth, async (req, res) => {
             `SELECT id, store_name, owner_name, phone, current_debt, credit_due_date
              FROM stores WHERE COALESCE(current_debt,0) > 0
                AND credit_due_date IS NOT NULL AND credit_due_date != ''
-               AND date(credit_due_date) < date('now','localtime')
-             ORDER BY credit_due_date ASC LIMIT 10`);
+               AND date(credit_due_date) < date('now', ?)
+             ORDER BY credit_due_date ASC LIMIT 10`, [mod]);
         const ratingRow = await dbGetAsync(
             "SELECT COALESCE(AVG(rating),0) AS avg_rating, COUNT(rating) AS ratings_count FROM orders WHERE rating IS NOT NULL");
         const threshold = Math.max(0, parseInt(req.query.threshold, 10) || 5);
@@ -2854,17 +3114,19 @@ app.put('/api/admin/customers/:id/credit', requireAdminAuth, (req, res) => {
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
     const { credit_limit, wallet_balance, target_cartons, credit_due_date } = req.body;
-    const sql = `UPDATE stores SET 
+    const hasDueDate = Object.prototype.hasOwnProperty.call(req.body || {}, 'credit_due_date');
+    const sql = `UPDATE stores SET
         credit_limit = COALESCE(?, credit_limit),
         wallet_balance = COALESCE(?, wallet_balance),
         monthly_target_cartons = COALESCE(?, monthly_target_cartons),
-        credit_due_date = COALESCE(?, credit_due_date)
+        credit_due_date = CASE WHEN ? = 1 THEN ? ELSE credit_due_date END
         WHERE id = ?`;
     db.run(sql, [
         credit_limit !== undefined ? parseFloat(credit_limit) : null,
         wallet_balance !== undefined ? parseFloat(wallet_balance) : null,
         target_cartons !== undefined ? parseInt(target_cartons, 10) : null,
-        credit_due_date !== undefined ? (credit_due_date || null) : null,
+        hasDueDate ? 1 : 0,
+        hasDueDate ? (credit_due_date || null) : null,
         id
     ], function(err) {
         if (err) return res.status(500).json({ error: err.message });
@@ -3485,6 +3747,9 @@ app.get('/api/admin/settings', requireAdminAuth, (req, res) => {
             storeName: "مشروع الإخلاص للجملة والتوزيع",
             headquarters: "كفر حمزة - مركز الخانكة - القليوبية",
             contactPhone: "01012345678",
+            loyaltyPointsPer100EGP: 1,
+            loyaltyPointValueEGP: 1,
+            loyaltyMaxRedeemPercent: 20,
             version: "1.0.0"
         };
         (rows || []).forEach(r => {
@@ -3495,7 +3760,7 @@ app.get('/api/admin/settings', requireAdminAuth, (req, res) => {
 });
 
 app.post('/api/admin/settings', requireAdminAuth, (req, res) => {
-    const { storeName, minOrderAmount, freeDeliveryThreshold, contactPhone, headquarters } = req.body;
+    const { storeName, minOrderAmount, freeDeliveryThreshold, contactPhone, headquarters, loyaltyPointsPer100EGP, loyaltyPointValueEGP, loyaltyMaxRedeemPercent } = req.body;
     db.serialize(() => {
         const stmt = db.prepare("INSERT INTO system_settings (setting_key, setting_value, description) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value");
         if (storeName !== undefined) stmt.run('storeName', String(storeName), 'اسم المتجر');
@@ -3503,6 +3768,9 @@ app.post('/api/admin/settings', requireAdminAuth, (req, res) => {
         if (freeDeliveryThreshold !== undefined) stmt.run('freeDeliveryThreshold', String(freeDeliveryThreshold), 'حد التوصيل المجاني');
         if (contactPhone !== undefined) stmt.run('contactPhone', String(contactPhone), 'هاتف خدمة العملاء');
         if (headquarters !== undefined) stmt.run('headquarters', String(headquarters), 'المقر الرئيسي');
+        if (loyaltyPointsPer100EGP !== undefined) stmt.run('loyaltyPointsPer100EGP', String(Math.max(0, parseFloat(loyaltyPointsPer100EGP) || 0)), 'نقاط الولاء لكل 100 جنيه');
+        if (loyaltyPointValueEGP !== undefined) stmt.run('loyaltyPointValueEGP', String(Math.max(0.01, parseFloat(loyaltyPointValueEGP) || 1)), 'قيمة نقطة الولاء بالجنيه');
+        if (loyaltyMaxRedeemPercent !== undefined) stmt.run('loyaltyMaxRedeemPercent', String(Math.min(100, Math.max(0, parseFloat(loyaltyMaxRedeemPercent) || 0))), 'أقصى نسبة استبدال نقاط');
         stmt.finalize(() => {
             res.json({ success: true, message: "تم حفظ وتحديث إعدادات المنظومة بنجاح" });
         });
@@ -3862,6 +4130,8 @@ app.get('/api/driver/orders', requireDriverAuth, (req, res) => {
                 WHEN o.status = 'قيد التجهيز' THEN 2
                 ELSE 3 
             END,
+            CASE WHEN o.scheduled_date IS NULL THEN 1 ELSE 0 END,
+            o.scheduled_date ASC,
             o.id DESC
     `;
     db.all(sql, (err, orders) => {
@@ -4433,6 +4703,8 @@ app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) =
                 : `تم تسليم الطلبية بالكامل بواسطة السائق (${req.driver.name})`
         );
 
+        queueOrderWhatsApp(orderId, 'delivered');
+        awardLoyaltyForDeliveredOrder(orderId);
         const baseMsg = `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${result.netProfit} ج.م`;
         res.json({
             success: true,
@@ -4459,31 +4731,84 @@ let driverGps = {
     lastUpdate: new Date().toISOString()
 };
 
-app.post('/api/driver/location', requireDriverAuth, (req, res) => {
-    const { lat, lng, speed, heading } = req.body;
+app.post('/api/driver/location', requireDriverAuth, async (req, res) => {
+    const { lat, lng, speed, heading, order_id } = req.body || {};
     const nLat = parseFloat(lat);
     const nLng = parseFloat(lng);
-
-    // التحقق من نطاق الإحداثيات الجغرافية لمصر
-    if (!isNaN(nLat) && !isNaN(nLng) && nLat >= 20 && nLat <= 35 && nLng >= 24 && nLng <= 37) {
-        driverGps.lat = nLat;
-        driverGps.lng = nLng;
-        if (speed !== undefined) driverGps.speed = Math.max(0, Math.min(120, parseFloat(speed) || 0));
-        if (heading !== undefined) driverGps.heading = Math.max(0, Math.min(360, parseFloat(heading) || 0));
-        driverGps.lastUpdate = new Date().toISOString();
-
-        db.run("UPDATE tricycle_runs SET current_lat = ?, current_lng = ?, last_gps_update = CURRENT_TIMESTAMP WHERE status = 'جاري التوزيع'", [nLat, nLng]);
+    if (isNaN(nLat) || isNaN(nLng) || nLat < 20 || nLat > 35 || nLng < 24 || nLng > 37) {
+        return res.status(400).json({ error: 'إحداثيات موقع السائق غير صحيحة' });
     }
-    res.json({ success: true, location: driverGps });
+    const cleanSpeed = Math.max(0, Math.min(120, parseFloat(speed) || 0));
+    const cleanHeading = Math.max(0, Math.min(360, parseFloat(heading) || 0));
+    const driverKey = String((req.driver && (req.driver.sub || req.driver.name)) || 'driver-1');
+    const driverName = String((req.driver && req.driver.name) || 'سائق التوزيع');
+    try {
+        let linkedOrderId = null;
+        const requestedOrderId = parseInt(order_id, 10);
+        if (requestedOrderId > 0) {
+            const ord = await dbGetAsync("SELECT id, status FROM orders WHERE id=?", [requestedOrderId]);
+            if (ord && String(ord.status||'').includes('خرج')) linkedOrderId = ord.id;
+        }
+        if (!linkedOrderId) {
+            const out = await dbGetAsync(
+                "SELECT id FROM orders WHERE status LIKE '%خرج%' ORDER BY COALESCE(scheduled_date,'9999-12-31') ASC, id ASC LIMIT 1").catch(()=>null);
+            if (out) linkedOrderId = out.id;
+        }
+        await dbRunAsync(
+            "INSERT INTO driver_locations (driver_key, driver_name, order_id, lat, lng, speed, heading) VALUES (?,?,?,?,?,?,?)",
+            [driverKey, driverName, linkedOrderId, nLat, nLng, cleanSpeed, cleanHeading]);
+        driverGps = { lat: nLat, lng: nLng, speed: cleanSpeed, heading: cleanHeading, lastUpdate: new Date().toISOString(), order_id: linkedOrderId };
+        db.run("UPDATE tricycle_runs SET current_lat = ?, current_lng = ?, last_gps_update = CURRENT_TIMESTAMP WHERE status = 'جاري التوزيع'", [nLat, nLng]);
+        return res.json({ success: true, location: driverGps });
+    } catch (err) {
+        return res.status(500).json({ error: 'تعذر حفظ موقع السائق' });
+    }
 });
 
-app.get(['/api/driver/location', '/api/driver/location/:order_id'], (req, res) => {
-    res.json({
-        success: true,
-        vehicle: 'تروسيكل الإخلاص 1',
-        driver_name: 'سائق تروسيكل الإخلاص (خط كفر حمزة)',
-        ...driverGps
-    });
+app.get(['/api/driver/location', '/api/driver/location/:order_id'], async (req, res) => {
+    const orderId = parseInt(req.params.order_id, 10);
+    const payload = verifySignedToken(extractBearerToken(req));
+    const isAdmin = payload && payload.role === 'admin';
+    const isDriver = payload && (payload.role === 'driver' || payload.role === 'admin');
+    const customer = payload && payload.role === 'customer' ? payload : null;
+    if (!isDriver && !customer) return res.status(401).json({ error: 'غير مصرح: تسجيل الدخول مطلوب لعرض موقع السائق' });
+    try {
+        let where = '';
+        const params = [];
+        if (orderId > 0) {
+            const order = await dbGetAsync("SELECT id, store_id, status FROM orders WHERE id=?", [orderId]);
+            if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+            if (customer && Number(order.store_id) !== Number(customer.storeId)) {
+                return res.status(403).json({ error: 'غير مصرح: موقع السائق متاح لصاحب الطلب فقط' });
+            }
+            if (customer && !String(order.status||'').includes('خرج')) {
+                return res.json({ success: true, available: false, message: 'موقع السائق يظهر بعد خروج طلبك للتوصيل' });
+            }
+            where = 'WHERE order_id = ?';
+            params.push(orderId);
+        } else if (customer) {
+            return res.status(400).json({ error: 'حدد رقم طلبك الخارج للتوصيل لعرض موقع السائق' });
+        }
+        const row = await dbGetAsync(
+            `SELECT driver_name, order_id, lat, lng, speed, heading, updated_at FROM driver_locations ${where} ORDER BY id DESC LIMIT 1`, params);
+        if (!row) return res.json({ success: true, available: false, message: 'لا يوجد موقع سائق حديث بعد' });
+        const ageMs = Date.now() - new Date(String(row.updated_at).replace(' ', 'T') + 'Z').getTime();
+        const fresh = isFinite(ageMs) && ageMs <= 5 * 60 * 1000;
+        return res.json({
+            success: true,
+            available: fresh,
+            stale: !fresh,
+            vehicle: 'تروسيكل الإخلاص 1',
+            driver_name: row.driver_name || 'سائق التوزيع',
+            order_id: row.order_id,
+            lat: row.lat, lng: row.lng, speed: row.speed, heading: row.heading,
+            lastUpdate: row.updated_at,
+            maps_url: fresh ? `https://www.google.com/maps?q=${row.lat},${row.lng}` : null,
+            message: fresh ? null : 'آخر موقع للسائق قديم (أكثر من 5 دقائق) ولا يُعرض كأنه لحظي'
+        });
+    } catch (err) {
+        return res.status(500).json({ error: 'تعذر جلب موقع السائق' });
+    }
 });
 
 // 17.5 تحليلات الأرباح اليومية والمرتجعات والمصاريف التشغيلية للوحة الإدارة (محمي)
@@ -4548,6 +4873,181 @@ app.get(['/preview', '/mobile'], (req, res) => {
     const previewPath = path.join(__dirname, 'معاينة_تطبيق_الموبايل.html');
     if (!fs.existsSync(previewPath)) return res.redirect('/store');
     res.sendFile(previewPath);
+});
+
+
+// ===== أسعار خاصة لكل تاجر (إدارة فقط) =====
+app.get('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) => {
+    const storeId = parseInt(req.params.id, 10);
+    if (!storeId) return res.status(400).json({ error: 'معرف التاجر غير صالح' });
+    const rows = await dbAllAsync(
+        `SELECT mp.id, mp.store_id, mp.product_id, mp.price, p.name as product_name, p.wholesale_price as base_price
+         FROM merchant_prices mp JOIN products p ON p.id=mp.product_id WHERE mp.store_id=? ORDER BY p.name`, [storeId]).catch(()=>[]);
+    res.json({ success: true, prices: rows || [] });
+});
+app.put('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) => {
+    const storeId = parseInt(req.params.id, 10);
+    const productId = parseInt(req.body && req.body.product_id, 10);
+    const price = parseFloat(req.body && req.body.price);
+    if (!storeId || !productId || !isFinite(price) || price < 0) return res.status(400).json({ error: 'التاجر والمنتج والسعر الخاص مطلوبون بصيغة صحيحة' });
+    const store = await dbGetAsync("SELECT id FROM stores WHERE id=?", [storeId]);
+    const prod = await dbGetAsync("SELECT id FROM products WHERE id=?", [productId]);
+    if (!store || !prod) return res.status(404).json({ error: 'التاجر أو المنتج غير موجود' });
+    await dbRunAsync(
+        `INSERT INTO merchant_prices (store_id, product_id, price, updated_at) VALUES (?,?,?,CURRENT_TIMESTAMP)
+         ON CONFLICT(store_id, product_id) DO UPDATE SET price=excluded.price, updated_at=CURRENT_TIMESTAMP`,
+        [storeId, productId, Math.round(price*100)/100]);
+    res.json({ success: true, message: 'تم حفظ السعر الخاص لهذا التاجر فقط' });
+});
+app.delete('/api/admin/customers/:id/prices/:productId', requireAdminAuth, async (req, res) => {
+    const storeId = parseInt(req.params.id, 10);
+    const productId = parseInt(req.params.productId, 10);
+    await dbRunAsync("DELETE FROM merchant_prices WHERE store_id=? AND product_id=?", [storeId, productId]);
+    res.json({ success: true, message: 'تم حذف السعر الخاص' });
+});
+
+// ===== نقاط الولاء =====
+app.get('/api/customer/loyalty', requireCustomerAuth, async (req, res) => {
+    if (!req.customer) return res.status(403).json({ error: 'تسجيل دخول التاجر مطلوب' });
+    const settings = await getSystemSettingsMap();
+    const cfg = loyaltyConfig(settings);
+    const store = await dbGetAsync("SELECT loyalty_points FROM stores WHERE id=?", [req.customer.storeId]);
+    const txs = await dbAllAsync(
+        "SELECT id, order_id, type, points, balance_after, description, created_at FROM loyalty_transactions WHERE store_id=? ORDER BY id DESC LIMIT 100",
+        [req.customer.storeId]).catch(()=>[]);
+    const tier = await merchantTierDiscountPercent(req.customer.storeId, settings);
+    res.json({ success: true, points: store ? (store.loyalty_points||0) : 0,
+        point_value_egp: cfg.pointValue, max_redeem_percent: cfg.maxRedeemPercent,
+        points_per_100_egp: cfg.pointsPer100, tier_discount_percent: tier.percent,
+        transactions: txs || [] });
+});
+app.post('/api/admin/customers/:id/loyalty', requireAdminAuth, async (req, res) => {
+    const storeId = parseInt(req.params.id, 10);
+    const delta = parseInt(req.body && req.body.points, 10);
+    if (!storeId || !delta) return res.status(400).json({ error: 'عدد نقاط صحيح غير صفري مطلوب' });
+    try {
+        const out = await runInTransaction(async () => {
+            const upd = delta > 0
+                ? await dbRunAsync("UPDATE stores SET loyalty_points=COALESCE(loyalty_points,0)+? WHERE id=?", [delta, storeId])
+                : await dbRunAsync("UPDATE stores SET loyalty_points=loyalty_points-? WHERE id=? AND COALESCE(loyalty_points,0)>=?", [-delta, storeId, -delta]);
+            if (!upd.changes) throw new HttpError(400, 'رصيد النقاط غير كافٍ أو التاجر غير موجود');
+            const st = await dbGetAsync("SELECT loyalty_points FROM stores WHERE id=?", [storeId]);
+            await dbRunAsync(
+                "INSERT INTO loyalty_transactions (store_id, type, points, balance_after, description) VALUES (?, 'adjust', ?, ?, ?)",
+                [storeId, delta, st.loyalty_points, sanitizeText((req.body && req.body.description) || 'تعديل من الإدارة', 200)]);
+            return st.loyalty_points;
+        });
+        res.json({ success: true, points: out, message: 'تم تحديث نقاط الولاء' });
+    } catch (err) {
+        res.status(err.status || 500).json({ error: err.message || 'تعذر تحديث النقاط' });
+    }
+});
+
+// ===== إشعارات واتساب المعلقة (إدارة) =====
+app.get('/api/admin/whatsapp-notifications', requireAdminAuth, async (req, res) => {
+    const rows = await dbAllAsync(
+        `SELECT n.*, s.store_name, o.order_number FROM whatsapp_notifications n
+         LEFT JOIN stores s ON s.id=n.store_id LEFT JOIN orders o ON o.id=n.order_id
+         ORDER BY n.id DESC LIMIT 100`).catch(()=>[]);
+    res.json({ success: true, configured: isWhatsAppProviderConfigured(), notifications: rows || [] });
+});
+app.post('/api/admin/whatsapp-notifications/:id/retry', requireAdminAuth, async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const row = await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE id=?", [id]);
+    if (!row) return res.status(404).json({ error: 'الإشعار غير موجود' });
+    await attemptWhatsAppNotification(row);
+    const after = await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE id=?", [id]);
+    res.json({ success: true, notification: after,
+        message: after.status === 'sent' ? 'تم إرسال إشعار واتساب' : 'الإشعار لسه معلق لحين ضبط WhatsApp Business API' });
+});
+
+// ===== فاتورة قابلة للطباعة/الحفظ PDF =====
+async function buildInvoiceHtml(orderId) {
+    const order = await dbGetAsync(
+        `SELECT o.*, s.store_name, s.owner_name, s.phone, s.address_details, z.name as zone_name
+         FROM orders o JOIN stores s ON s.id=o.store_id LEFT JOIN zones z ON z.id=o.zone_id WHERE o.id=?`, [orderId]);
+    if (!order) return null;
+    const items = await dbAllAsync(
+        `SELECT oi.quantity_cartons, oi.unit_price, oi.subtotal, p.name as product_name, p.unit_description
+         FROM order_items oi LEFT JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?`, [orderId]);
+    const rows = (items||[]).map(it => `<tr><td>${escapeHtmlServer(it.product_name||'صنف')}<br><small>${escapeHtmlServer(it.unit_description||'')}</small></td><td>${it.quantity_cartons}</td><td>${Number(it.unit_price||0).toLocaleString('ar-EG')}</td><td>${Number(it.subtotal||0).toLocaleString('ar-EG')}</td></tr>`).join('');
+    return { order, html: `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>فاتورة ${escapeHtmlServer(order.order_number)}</title>
+<style>body{font-family:system-ui,Arial,sans-serif;margin:24px;color:#0f172a}h1{color:#0f766e;margin:0}.card{border:1px solid #e2e8f0;border-radius:14px;padding:18px;max-width:820px;margin:auto}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border-bottom:1px solid #e2e8f0;padding:9px;text-align:right}th{background:#f0fdfa}.total{font-size:1.25rem;font-weight:900;color:#0f766e;margin-top:14px}button{background:#0f766e;color:#fff;border:0;border-radius:10px;padding:12px 20px;font-weight:900;cursor:pointer;margin-top:16px}@media print{button{display:none}body{margin:0}.card{border:0}}</style></head>
+<body><div class="card"><h1>الإخلاص للجملة والتوزيع</h1><p>فاتورة رقم <b>${escapeHtmlServer(order.order_number)}</b> • ${escapeHtmlServer(String(order.created_at||'').slice(0,16))}</p>
+<p><b>${escapeHtmlServer(order.store_name)}</b> • ${escapeHtmlServer(order.phone||'')} • ${escapeHtmlServer(order.zone_name||'')} ${escapeHtmlServer(order.address_details||'')}</p>
+<p>الحالة: ${escapeHtmlServer(order.status||'')} • السداد: ${escapeHtmlServer(order.payment_method||'')} ${order.scheduled_date ? `• موعد التوصيل: ${escapeHtmlServer(order.scheduled_date)} ${escapeHtmlServer(order.delivery_slot||'')}` : ''}</p>
+<table><thead><tr><th>الصنف</th><th>كراتين</th><th>سعر الكرتونة</th><th>الإجمالي</th></tr></thead><tbody>${rows}</tbody></table>
+${Number(order.loyalty_discount||0)>0?`<p>خصم نقاط الولاء (${order.loyalty_points_redeemed||0} نقطة): -${Number(order.loyalty_discount).toLocaleString('ar-EG')} ج.م</p>`:''}
+${Number(order.returned_amount||0)>0?`<p>مرتجع: -${Number(order.returned_amount).toLocaleString('ar-EG')} ج.م</p>`:''}
+<div class="total">الصافي: ${Number(order.total_amount||0).toLocaleString('ar-EG')} ج.م</div>
+<button onclick="window.print()">طباعة / حفظ PDF</button></div></body></html>` };
+}
+app.get('/api/customer/orders/:id/invoice', requireCustomerAuth, async (req, res) => {
+    const orderId = parseInt(req.params.id, 10);
+    const built = await buildInvoiceHtml(orderId).catch(()=>null);
+    if (!built) return res.status(404).json({ error: 'الطلب غير موجود' });
+    if (req.customer && Number(built.order.store_id) !== Number(req.customer.storeId)) {
+        return res.status(403).json({ error: 'غير مصرح: الفاتورة لصاحب الطلب فقط' });
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(built.html);
+});
+app.get('/api/admin/orders/:id/invoice', requireAdminAuth, async (req, res) => {
+    const built = await buildInvoiceHtml(parseInt(req.params.id, 10)).catch(()=>null);
+    if (!built) return res.status(404).json({ error: 'الطلب غير موجود' });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(built.html);
+});
+
+// ===== تنزيل أحدث نسخة واستعادة نسخة مرفوعة =====
+app.get('/api/admin/backups/latest/download', requireAdminAuth, async (req, res) => {
+    const created = await createLocalDatabaseBackup('نسخة فورية قبل التنزيل من لوحة التحكم');
+    const latest = listLocalBackups()[0];
+    if (!latest) return res.status(500).json({ error: (created && created.error) || 'لا توجد نسخة احتياطية' });
+    return res.download(path.join(backupDir, latest.filename), latest.filename);
+});
+app.post('/api/admin/backups/restore', requireAdminAuth, express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length < 100) return res.status(400).json({ error: 'ارفع ملف نسخة SQLite صالح' });
+    if (buf.slice(0, 16).toString('utf8') !== 'SQLite format 3\0') {
+        return res.status(400).json({ error: 'الملف المرفوع مش قاعدة بيانات SQLite' });
+    }
+    const tmpPath = path.join(backupDir, `.restore-upload-${Date.now()}.sqlite`);
+    try {
+        fs.writeFileSync(tmpPath, buf);
+        const check = await verifySqliteFile(tmpPath);
+        if (!check.ok) return res.status(400).json({ error: `النسخة المرفوعة تالفة: ${check.error}` });
+        const probe = new sqlite3.Database(tmpPath, sqlite3.OPEN_READONLY);
+        const tables = await new Promise((resolve) => {
+            probe.all("SELECT name FROM sqlite_master WHERE type='table'", (err, rows) => {
+                probe.close(() => resolve(err ? [] : rows.map(r => r.name)));
+            });
+        });
+        for (const t of ['stores','products','orders','order_items']) {
+            if (!tables.includes(t)) return res.status(400).json({ error: `النسخة ناقصة جدول ${t} ومش نسخة إخلاص صالحة` });
+        }
+        const pre = await createLocalDatabaseBackup('نسخة أمان قبل الاستعادة من لوحة التحكم');
+        if (!pre.ok) return res.status(500).json({ error: `تعذر أخذ نسخة أمان قبل الاستعادة: ${pre.error}` });
+        await new Promise((resolve) => db.close(() => resolve()));
+        for (const suffix of ['-wal','-shm']) {
+            try { fs.unlinkSync(dbPath + suffix); } catch (_) {}
+        }
+        fs.copyFileSync(tmpPath, dbPath);
+        db = new sqlite3.Database(dbPath);
+        db.serialize(() => {
+            db.run("PRAGMA journal_mode = WAL;");
+            db.run("PRAGMA busy_timeout = 10000;");
+            db.run("PRAGMA foreign_keys = ON;");
+        });
+        initDatabase();
+        return res.json({ success: true, preRestoreBackup: pre.filename,
+            message: 'تمت الاستعادة بنجاح بعد نسخة أمان من القاعدة السابقة' });
+    } catch (err) {
+        return res.status(500).json({ error: `تعذرت الاستعادة: ${err.message}` });
+    } finally {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+    }
 });
 
 // معالجة مسارات API غير المعرفة 404 بدقة

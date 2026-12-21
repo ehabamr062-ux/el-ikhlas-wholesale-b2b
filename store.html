@@ -475,6 +475,24 @@
                 </select>
                 <div id="paymentMethodHint" style="font-size:0.75rem; color:#475569; margin-top:4px; font-weight:700;">الطلب كاش متاح فوراً. المحفظة والآجل يحتاجان تفعيل من الإدارة وتوثيق واتساب.</div>
             </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <div class="form-group">
+                    <label>يوم التوصيل (اختياري)</label>
+                    <input id="scheduledDate" class="form-control" type="date">
+                </div>
+                <div class="form-group">
+                    <label>فترة التوصيل</label>
+                    <select id="deliverySlot" class="form-control">
+                        <option value="الفترة المسائية">الفترة المسائية</option>
+                        <option value="الفترة الصباحية">الفترة الصباحية</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>استبدال نقاط الولاء (اختياري)</label>
+                <input id="loyaltyPointsInput" class="form-control" type="number" min="0" step="1" placeholder="عدد النقاط" oninput="renderCartTotals()">
+                <div id="loyaltyHint" style="font-size:0.75rem; color:#92400e; margin-top:4px; font-weight:700;">سجّل دخولك لعرض رصيد نقاطك</div>
+            </div>
             <div class="form-group">
                 <label>ملاحظات</label>
                 <input id="orderNotes" class="form-control" type="text" placeholder="مواعيد استلام أو ملاحظات إضافية">
@@ -601,6 +619,7 @@
         let activeCategory = 'all';
         let appliedCoupon = null;
         let storeSettings = { minOrderAmount: 0, freeDeliveryThreshold: 0 };
+        let loyaltyInfo = null;
         const cart = JSON.parse(localStorage.getItem('ikhlas_saved_cart') || '{}');
         let deferredPrompt = null;
 
@@ -741,7 +760,7 @@
                 const [cfgRes, catsRes, prodsRes, zonesRes, bestRes, offersRes] = await Promise.all([
                     fetch('/api/config'),
                     fetch('/api/categories'),
-                    fetch('/api/products'),
+                    fetch('/api/products', { headers: getCustomerAuthHeaders() }),
                     fetch('/api/zones'),
                     fetch('/api/products/best-sellers?limit=8').catch(() => null),
                     fetch('/api/offers').catch(() => null)
@@ -877,7 +896,7 @@
                 ctrl = `<button class="add-btn" onclick="changeQty(${p.id}, 1)"><i class="fa-solid fa-cart-plus"></i> أضف للطلبية</button>`;
             }
             const imgHtml = p.image_url
-                ? `<div class="prod-img-wrap" onclick="zoomProductImage(this.querySelector('img').src, this.closest('.card').querySelector('.prod-name').textContent)" style="cursor:zoom-in;"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
+                ? `<div class="prod-img-wrap" onclick="zoomProductImage(this)" style="cursor:zoom-in;"><img class="prod-img" src="${p.image_url}" alt="${p.name}" loading="lazy" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-box-open prod-img-placeholder\\'></i>'"></div>`
                 : `<div class="prod-img-wrap"><i class="fa-solid fa-box-open prod-img-placeholder"></i></div>`;
             const badgeHtml = (isHorizontal && Number(p.sold_cartons || 0) > 0)
                 ? `<span class="bestseller-badge"><i class="fa-solid fa-fire"></i> الأكثر مبيعاً</span>`
@@ -894,7 +913,8 @@
                 </div>
                 <div>
                     <div class="price-box">
-                        <div class="price-main">${price.toLocaleString('ar-EG')} ج.م <span style="font-size:0.7rem; font-weight:700; color:#64748b;">/ كرتونة</span></div>
+                        <div class="price-main">${price.toLocaleString('ar-EG')} ج.م <span style="font-size:0.7rem; font-weight:700; color:#64748b;">/ كرتونة</span>${p.is_special_price ? ' <span style="font-size:0.68rem; background:#fef3c7; color:#92400e; padding:2px 7px; border-radius:999px;">⭐ سعر خاص لك</span>' : (Number(p.tier_discount_percent||0)>0 ? ` <span style="font-size:0.68rem; background:#dcfce7; color:#166534; padding:2px 7px; border-radius:999px;">خصم شريحة ${p.tier_discount_percent}%</span>` : '')}</div>
+                        ${(p.is_special_price || Number(p.tier_discount_percent||0)>0) && Number(p.base_wholesale_price||0)>price ? `<div style="font-size:0.72rem; color:#94a3b8; text-decoration:line-through;">بدل ${Number(p.base_wholesale_price).toLocaleString('ar-EG')} ج.م</div>` : ''}
                         <div class="price-sub" style="align-items:center; flex-wrap:wrap; gap:4px; margin-top:4px;">
                             ${unitPrice !== null ? `<span class="unit-price-pill">القطعة: ${unitPrice.toFixed(2)} ج.م</span>` : ''}
                             ${retailPrice > 0 ? `<span class="profit-chip">بيع مقترح: ${retailPrice}${profitPerPiece > 0 ? ` (ربح +${profitPerPiece.toFixed(2)})` : ''}</span>` : ''}
@@ -1042,7 +1062,14 @@
             const isFree = freeAmt > 0 && subtotal >= freeAmt;
             const deliveryFee = isFree ? 0 : rawFee;
             const minAmt = Number(storeSettings.minOrderAmount || 0);
-            const finalTotal = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
+            const pointValue = Number((loyaltyInfo && loyaltyInfo.point_value_egp) || storeSettings.loyaltyPointValueEGP || 1);
+            const maxPct = Number((loyaltyInfo && loyaltyInfo.max_redeem_percent) ?? storeSettings.loyaltyMaxRedeemPercent ?? 20);
+            const balance = Number((loyaltyInfo && loyaltyInfo.points) || 0);
+            const requestedPts = Math.max(0, parseInt((document.getElementById('loyaltyPointsInput') || {}).value, 10) || 0);
+            const maxPts = Math.floor(Math.max(0, subtotal - discount) * maxPct / 100 / pointValue);
+            const usedPts = Math.min(requestedPts, balance, maxPts);
+            const loyaltyDiscount = Math.round(usedPts * pointValue * 100) / 100;
+            const finalTotal = Math.max(0, Math.round((subtotal - discount - loyaltyDiscount + deliveryFee) * 100) / 100);
 
             const minWarn = (minAmt > 0 && subtotal < minAmt)
                 ? `<div style="color:#dc2626; font-weight:800; font-size:0.78rem; margin-bottom:4px;">⚠️ الحد الأدنى للطلب ${minAmt.toLocaleString('ar-EG')} ج.م (باقي ${(minAmt - subtotal).toLocaleString('ar-EG')} ج.م)</div>`
@@ -1052,6 +1079,7 @@
                 ${minWarn}
                 <div style="display:flex; justify-content:space-between;"><span>إجمالي الأصناف</span><b>${subtotal.toLocaleString('ar-EG')} ج.م</b></div>
                 ${discount > 0 ? `<div style="display:flex; justify-content:space-between; color:#059669;"><span>خصم الكوبون (${appliedCoupon.code})</span><b>-${discount.toLocaleString('ar-EG')} ج.م</b></div>` : ''}
+                ${loyaltyDiscount > 0 ? `<div style="display:flex; justify-content:space-between; color:#b45309;"><span>خصم نقاط الولاء (${usedPts} نقطة)</span><b>-${loyaltyDiscount.toLocaleString('ar-EG')} ج.م</b></div>` : ''}
                 <div style="display:flex; justify-content:space-between; color:${deliveryFee === 0 ? '#0f766e' : '#334155'};">
                     <span>رسوم التوصيل${zone ? ` (${zone.name})` : ''}</span>
                     <b>${deliveryFee === 0 ? 'مجاني 🎉' : `${deliveryFee.toLocaleString('ar-EG')} ج.م`}</b>
@@ -1099,6 +1127,9 @@
             }).join('');
             renderCartTotals();
             document.getElementById('cartModal').style.display = 'flex';
+            const dateEl = document.getElementById('scheduledDate');
+            if (dateEl) dateEl.min = new Date().toLocaleDateString('en-CA');
+            loadLoyaltyInfo();
         }
 
         function closeCart() { document.getElementById('cartModal').style.display = 'none'; }
@@ -1528,7 +1559,7 @@
                         <span>فاتورة #${o.order_number || o.id}</span>
                         <span style="color:var(--brand-dark);">${Number(o.total_amount || 0).toLocaleString('ar-EG')} ج.م</span>
                     </div>
-                    <div style="font-size:0.76rem; color:var(--muted); margin-top:3px;">${(o.created_at || '').slice(0, 10)} • ${o.payment_method || 'كاش عند الاستلام'} • ${o.total_cartons || 0} كرتونة</div>
+                    <div style="font-size:0.76rem; color:var(--muted); margin-top:3px;">${(o.created_at || '').slice(0, 10)} • ${o.payment_method || 'كاش عند الاستلام'} • ${o.total_cartons || 0} كرتونة${o.scheduled_date ? ` • 📅 توصيل ${o.scheduled_date} ${o.delivery_slot || ''}` : ''}${Number(o.loyalty_discount||0)>0 ? ` • نقاط -${Number(o.loyalty_discount).toLocaleString('ar-EG')} ج.م` : ''}</div>
                     <div style="font-size:0.74rem; margin-top:4px; font-weight:800; color:${isCancelled?'#dc2626':'#0f766e'};">الحالة: ${st}</div>
                     ${!isCancelled ? `<div class="status-steps">
                         <span class="status-step done">✓ استلام</span>
@@ -1541,6 +1572,7 @@
                         <button type="button" onclick="openOrderTracking(${o.id})" style="flex:1; padding:8px; border:1px solid #0f766e; border-radius:9px; background:#0f766e; color:#fff; font-weight:800; font-size:0.78rem; cursor:pointer;">🚚 تتبع الطلب</button>
                         ${items.length ? `<button type="button" onclick="toggleOrderItems(${idx})" style="flex:1; padding:8px; border:1px solid #cbd5e1; border-radius:9px; background:#fff; color:#334155; font-weight:800; font-size:0.78rem; cursor:pointer;">📄 الأصناف</button>` : ''}
                         ${items.length ? `<button type="button" onclick="reorder(${idx})" style="flex:1; padding:8px; border:1px solid #99f6e4; border-radius:9px; background:#f0fdfa; color:#0f766e; font-weight:800; font-size:0.78rem; cursor:pointer;">🔄 إعادة طلب</button>` : ''}
+                        <button type="button" onclick="openInvoice(${o.id})" style="flex:1; padding:8px; border:1px solid #bfdbfe; border-radius:9px; background:#eff6ff; color:#1d4ed8; font-weight:800; font-size:0.78rem; cursor:pointer;">🧾 الفاتورة PDF</button>
                     </div>
                     ${s4 ? (o.rating ? `<div style="margin-top:9px; font-size:0.8rem; font-weight:800; color:#b45309;">تقييمك للتوصيل: ${'★'.repeat(Number(o.rating))}${'☆'.repeat(5-Number(o.rating))}${o.rating_note ? ` • ${o.rating_note}` : ''}</div>` : `
                     <div style="margin-top:10px; padding:9px 10px; border:1px dashed #f59e0b; border-radius:10px; background:#fffbeb;">
@@ -1657,6 +1689,10 @@
                             </div>
                         </div>
                         ${financeCards}
+                        <div style="margin-top:12px; padding:11px; border-radius:11px; background:#fffbeb; border:1px solid #fde68a; text-align:center;">
+                            <div style="font-weight:900; color:#92400e;">⭐ نقاط الولاء: ${Number(s.loyalty_points || 0).toLocaleString('ar-EG')} نقطة</div>
+                            <div style="font-size:0.74rem; color:#78350f; margin-top:3px;">بتكسب نقاط من كل طلب يتسلم، وتقدر تستبدلها خصم في طلبك الجاي من السلة</div>
+                        </div>
                         <button type="button" onclick="saveStoreLocation()" style="width:100%; margin-top:12px; padding:11px; border:none; border-radius:11px; background:#0f172a; color:#fff; font-weight:900; cursor:pointer;">📍 ${s.lat && s.lng ? 'تحديث موقع محلي على الخريطة' : 'حدد موقع محلي على الخريطة'}</button>
                         ${s.lat && s.lng ? `<div style="font-size:0.74rem; color:#0f766e; font-weight:800; text-align:center; margin-top:6px;">✅ موقع محلك محفوظ، السائق يقدر يوصلك بالاتجاهات</div>` : `<div style="font-size:0.74rem; color:#64748b; text-align:center; margin-top:6px;">اضغط وانت في المحل عشان السائق يوصلك من غير مكالمات</div>`}
                         <button type="button" onclick="reorderLastFromProfile()" style="width:100%; margin-top:9px; padding:11px; border:1px solid #99f6e4; border-radius:11px; background:#f0fdfa; color:#0f766e; font-weight:900; cursor:pointer;">🔄 اطلب نفس آخر طلبية</button>
@@ -1914,6 +1950,29 @@
             }
         }
 
+        async function loadLoyaltyInfo() {
+            const hint = document.getElementById('loyaltyHint');
+            if (!getCustomerToken()) { if (hint) hint.textContent = 'سجّل دخولك لعرض رصيد نقاطك'; return; }
+            try {
+                const res = await fetch('/api/customer/loyalty', { headers: getCustomerAuthHeaders() });
+                if (!res.ok) return;
+                loyaltyInfo = await res.json();
+                if (hint) hint.textContent = `رصيدك ${loyaltyInfo.points || 0} نقطة • النقطة بـ ${loyaltyInfo.point_value_egp || 1} ج.م • أقصى استبدال ${loyaltyInfo.max_redeem_percent ?? 20}% من الطلب`;
+                renderCartTotals();
+            } catch (_) {}
+        }
+
+        async function openInvoice(orderId) {
+            try {
+                const res = await fetch(`/api/customer/orders/${orderId}/invoice`, { headers: getCustomerAuthHeaders() });
+                if (!res.ok) { const d = await res.json().catch(()=>({})); throw new Error(d.error || 'تعذر فتح الفاتورة'); }
+                const html = await res.text();
+                const w = window.open('', '_blank');
+                if (!w) { alert('اسمح بالنوافذ المنبثقة لعرض الفاتورة'); return; }
+                w.document.write(html); w.document.close();
+            } catch (e) { alert('❌ ' + e.message); }
+        }
+
         async function submitOrder() {
             clampCartToStock();
             const items = Object.values(cart);
@@ -1952,6 +2011,9 @@
                         address_details: document.getElementById('storeAddress').value.trim(),
                         payment_method: payMethod,
                         coupon_code: appliedCoupon ? appliedCoupon.code : '',
+                        scheduled_date: document.getElementById('scheduledDate').value || null,
+                        delivery_slot: document.getElementById('deliverySlot').value,
+                        loyalty_points_to_redeem: Math.max(0, parseInt(document.getElementById('loyaltyPointsInput').value, 10) || 0),
                         notes: document.getElementById('orderNotes').value.trim(),
                         items: items.map(it => ({ id: it.id, quantity: it.quantity }))
                     })
@@ -1981,12 +2043,13 @@
                 closeCart();
                 // تحديث المخزون مباشرة بعد نجاح الطلب
                 try {
-                    const pr = await fetch('/api/products');
+                    const pr = await fetch('/api/products', { headers: getCustomerAuthHeaders() });
                     if (pr.ok) allProducts = await pr.json();
                 } catch (_) {}
                 renderProducts();
                 updateCartBar();
-                alert(`✅ تم استلام طلبيتك بنجاح! رقم الطلب: ${data.orderNumber || data.order_number || data.orderId || ''}`);
+                alert(`✅ تم استلام طلبيتك بنجاح! رقم الطلب: ${data.orderNumber || data.order_number || data.orderId || ''}${data.scheduledDate ? `\nموعد التوصيل: ${data.scheduledDate} ${data.deliverySlot || ''}` : ''}${data.loyaltyDiscount ? `\nخصم نقاط الولاء: -${data.loyaltyDiscount} ج.م` : ''}`);
+                loadLoyaltyInfo();
             } catch (err) {
                 alert('❌ ' + err.message);
             } finally {
@@ -2039,7 +2102,18 @@
                         <div style="font-size:0.7rem; color:#64748b; margin-top:2px;">${String(ev.created_at || '').replace('T', ' ').slice(0, 16)}</div>
                     </div>
                 `).join('');
+                let driverLocHtml = '';
+                try {
+                    const lr = await fetch(`/api/driver/location/${orderId}`, { headers: getCustomerAuthHeaders() });
+                    const ld = await lr.json().catch(()=>({}));
+                    if (ld.available && ld.maps_url) {
+                        driverLocHtml = `<a href="${ld.maps_url}" target="_blank" rel="noopener" style="display:block; text-align:center; margin-bottom:10px; padding:12px; border-radius:11px; background:#0f172a; color:#fff; font-weight:900; text-decoration:none;">🛵 موقع السائق الآن على الخريطة</a>`;
+                    } else if (ld.message) {
+                        driverLocHtml = `<div style="margin-bottom:10px; padding:9px; border-radius:10px; background:#f8fafc; color:#64748b; font-size:0.78rem; font-weight:700; text-align:center;">${ld.message}</div>`;
+                    }
+                } catch (_) {}
                 body.innerHTML = `
+                    ${driverLocHtml}
                     <div class="order-card" style="background:#f0fdfa; border-color:#99f6e4; margin-bottom:10px;">
                         <div style="display:flex; justify-content:space-between; font-weight:900;">
                             <span>الإجمالي: ${Number(o.total_amount || 0).toLocaleString('ar-EG')} ج.م</span>
@@ -2131,10 +2205,14 @@
             <div style="color:#cbd5e1; font-size:.8rem; margin-top:6px;">اضغط في أي مكان للإغلاق</div>
         </div>
         <script>
-        function zoomProductImage(src, name) {
+        function zoomProductImage(wrap) {
+            const img = wrap && wrap.querySelector ? wrap.querySelector('img') : null;
+            if (!img || !img.src) return;
+            const card = wrap.closest ? wrap.closest('.card') : null;
+            const nameEl = card ? card.querySelector('.prod-name') : null;
             const ov = document.getElementById('imgZoomOverlay');
-            document.getElementById('imgZoomImg').src = src;
-            document.getElementById('imgZoomName').textContent = name || '';
+            document.getElementById('imgZoomImg').src = img.src;
+            document.getElementById('imgZoomName').textContent = nameEl ? nameEl.textContent : (img.alt || '');
             ov.style.display = 'flex';
         }
         </script>

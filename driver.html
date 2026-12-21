@@ -986,7 +986,7 @@
                             <div class="store-headline">
                                 <div>
                                     <div class="store-title">${escapeHtml(order.store_name)}</div>
-                                    <div class="store-owner">${escapeHtml(order.owner_name)} • ${escapeHtml(order.delivery_slot || 'الفترة المسائية')}</div>
+                                    <div class="store-owner">${escapeHtml(order.owner_name)} • ${order.scheduled_date ? '📅 ' + escapeHtml(order.scheduled_date) + ' ' : ''}${escapeHtml(order.delivery_slot || 'الفترة المسائية')}</div>
                                 </div>
                                 <span style="font-size: 11px; background: #EEF2F6; padding: 4px 8px; border-radius: 6px; font-weight: 700;">
                                     ${escapeHtml(order.payment_method)}
@@ -1207,31 +1207,35 @@
 
         function startGpsSimulation() {
             if (gpsInterval) clearInterval(gpsInterval);
-            gpsInterval = setInterval(async () => {
+            const sendLocation = () => {
                 if (!gpsActive) return;
-                // Minor realistic jitter around Kafr Hamza
-                currentLat += (Math.random() - 0.5) * 0.0005;
-                currentLng += (Math.random() - 0.5) * 0.0005;
-
-                try {
-                    const gpsRes = await fetch('/api/driver/location', {
-                        method: 'POST',
-                        headers: getDriverAuthHeaders(),
-                        body: JSON.stringify({
-                            lat: currentLat,
-                            lng: currentLng,
-                            speed: 22 + Math.floor(Math.random() * 8),
-                            heading: 90
-                        })
-                    });
-                    if (gpsRes.status === 401 || gpsRes.status === 403) {
-                        clearInterval(gpsInterval);
-                        gpsInterval = null;
-                    }
-                } catch (e) {
-                    // silently ignore background gps sync fails
-                }
-            }, 5000);
+                const outOrder = (allOrders || []).find(o => String(o.status || '').includes('خرج'));
+                if (!outOrder) return; // الموقع يتبعت بس أثناء وجود طلب خارج للتوصيل
+                if (!navigator.geolocation) return;
+                navigator.geolocation.getCurrentPosition(async (pos) => {
+                    currentLat = pos.coords.latitude;
+                    currentLng = pos.coords.longitude;
+                    try {
+                        const gpsRes = await fetch('/api/driver/location', {
+                            method: 'POST',
+                            headers: getDriverAuthHeaders(),
+                            body: JSON.stringify({
+                                lat: currentLat,
+                                lng: currentLng,
+                                speed: pos.coords.speed ? pos.coords.speed * 3.6 : 0,
+                                heading: pos.coords.heading || 0,
+                                order_id: outOrder.id
+                            })
+                        });
+                        if (gpsRes.status === 401 || gpsRes.status === 403) {
+                            clearInterval(gpsInterval);
+                            gpsInterval = null;
+                        }
+                    } catch (e) {}
+                }, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 });
+            };
+            sendLocation();
+            gpsInterval = setInterval(sendLocation, 15000);
         }
 
         // Print 80mm Thermal Invoice for Bluetooth / Portable Printer

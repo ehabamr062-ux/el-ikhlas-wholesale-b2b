@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS stores (
     lat REAL,
     lng REAL,
     credit_due_date TEXT,
+    loyalty_points INTEGER DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -84,6 +85,10 @@ CREATE TABLE IF NOT EXISTS orders (
     rating INTEGER,
     rating_note TEXT DEFAULT '',
     rated_at DATETIME,
+    scheduled_date TEXT,
+    loyalty_points_redeemed INTEGER DEFAULT 0,
+    loyalty_discount REAL DEFAULT 0,
+    loyalty_points_earned INTEGER DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -213,3 +218,58 @@ CREATE TABLE IF NOT EXISTS order_status_history (
 CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id);
 
 CREATE INDEX IF NOT EXISTS idx_customer_otps_phone ON customer_otps(phone);
+
+-- 14. أسعار خاصة لكل تاجر
+CREATE TABLE IF NOT EXISTS merchant_prices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id INTEGER NOT NULL REFERENCES stores(id),
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    price REAL NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(store_id, product_id)
+);
+CREATE INDEX IF NOT EXISTS idx_merchant_prices_store ON merchant_prices(store_id);
+
+-- 15. سجل نقاط الولاء
+CREATE TABLE IF NOT EXISTS loyalty_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id INTEGER NOT NULL REFERENCES stores(id),
+    order_id INTEGER REFERENCES orders(id),
+    type TEXT NOT NULL,
+    points INTEGER NOT NULL,
+    balance_after INTEGER,
+    description TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_loyalty_tx_store ON loyalty_transactions(store_id);
+
+-- 16. إشعارات واتساب المعلقة/المرسلة
+CREATE TABLE IF NOT EXISTS whatsapp_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER REFERENCES orders(id),
+    store_id INTEGER REFERENCES stores(id),
+    phone TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT DEFAULT 'pending',
+    error TEXT DEFAULT '',
+    attempts INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    sent_at DATETIME,
+    UNIQUE(order_id, event_type)
+);
+
+-- 17. مواقع السائق اللحظية المرتبطة بالطلبات الخارجة
+CREATE TABLE IF NOT EXISTS driver_locations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    driver_key TEXT NOT NULL,
+    driver_name TEXT DEFAULT '',
+    order_id INTEGER REFERENCES orders(id),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    speed REAL DEFAULT 0,
+    heading REAL DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_order ON driver_locations(order_id, updated_at);
