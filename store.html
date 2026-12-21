@@ -739,7 +739,7 @@
                 closeCart();
                 renderProducts();
                 updateCartBar();
-                alert(`✅ تم استلام طلبيتك بنجاح! رقم الطلب: ${data.order_number || data.id || ''}`);
+                alert(`✅ تم استلام طلبيتك بنجاح! رقم الطلب: ${data.orderNumber || data.order_number || data.orderId || ''}`);
             } catch (err) {
                 alert('❌ ' + err.message);
             } finally {

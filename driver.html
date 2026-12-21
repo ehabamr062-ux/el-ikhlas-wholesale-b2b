@@ -576,9 +576,14 @@
                     <p><i class="fa-solid fa-location-dot"></i> خط سير: كفر حمزة - الخانكة</p>
                 </div>
             </div>
-            <div class="gps-badge" id="gpsBadge" onclick="toggleGpsSimulation()">
-                <div class="gps-dot"></div>
-                <span id="gpsText">GPS مباشر</span>
+            <div style="display:flex; align-items:center; gap:8px;">
+                <div class="gps-badge" id="gpsBadge" onclick="toggleGpsSimulation()">
+                    <div class="gps-dot"></div>
+                    <span id="gpsText">GPS مباشر</span>
+                </div>
+                <button type="button" onclick="logoutDriver()" title="تسجيل خروج السائق" style="background:rgba(255,255,255,0.18); border:1px solid rgba(255,255,255,0.35); color:#fff; border-radius:999px; width:34px; height:34px; cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                    <i class="fa-solid fa-right-from-bracket"></i>
+                </button>
             </div>
         </div>
 
@@ -662,6 +667,33 @@
         </div>
     </div>
 
+    <!-- Driver Login Overlay -->
+    <div id="driverLoginOverlay" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.82); backdrop-filter:blur(4px); z-index:9999; align-items:center; justify-content:center; padding:20px;">
+        <div style="background:#fff; width:100%; max-width:380px; border-radius:20px; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,0.35);">
+            <div style="background:linear-gradient(135deg, #065f46, #10b981); color:#fff; padding:24px 20px; text-align:center;">
+                <div style="width:54px; height:54px; margin:0 auto 10px; border-radius:50%; background:rgba(255,255,255,0.2); display:flex; align-items:center; justify-content:center; font-size:1.5rem;">
+                    <i class="fa-solid fa-motorcycle"></i>
+                </div>
+                <h3 style="margin:0; font-size:1.2rem; font-weight:900;">دخول سائق التروسيكل</h3>
+                <p style="margin:6px 0 0; font-size:0.84rem; opacity:0.9;">منظومة الإخلاص للجملة والتوزيع</p>
+            </div>
+            <form onsubmit="submitDriverLogin(event)" style="padding:22px;">
+                <div id="driverLoginError" style="display:none; background:#fee2e2; color:#b91c1c; padding:8px 12px; border-radius:10px; font-size:0.82rem; font-weight:700; margin-bottom:12px;"></div>
+                <div class="form-group">
+                    <label class="form-label">رقم الهاتف (اختياري):</label>
+                    <input type="tel" class="form-control" id="driverLoginPhone" placeholder="مثال: 010xxxxxxxx" autocomplete="tel">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">رمز الدخول (PIN):</label>
+                    <input type="password" inputmode="numeric" class="form-control" id="driverLoginPin" placeholder="أدخل رمز السائق" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn-action" style="width:100%; background:#059669; color:#fff; padding:12px; font-size:1rem; justify-content:center;">
+                    <i class="fa-solid fa-right-to-bracket"></i> دخول خط السير
+                </button>
+            </form>
+        </div>
+    </div>
+
     <!-- JavaScript Logic -->
     <script>
         function escapeHtml(str) {
@@ -678,23 +710,138 @@
         let currentFilter = 'all';
         let gpsActive = true;
         let gpsInterval = null;
+        let ordersInterval = null;
 
         // Coordinates for Kafr Hamza
         let currentLat = 30.2241;
         let currentLng = 31.3642;
 
-        document.addEventListener('DOMContentLoaded', () => {
+        function getDriverAuthHeaders() {
+            const token = localStorage.getItem('ikhlas_driver_token') || '';
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            return headers;
+        }
+
+        function showDriverLogin(msg) {
+            if (ordersInterval) { clearInterval(ordersInterval); ordersInterval = null; }
+            if (gpsInterval) { clearInterval(gpsInterval); gpsInterval = null; }
+            const errEl = document.getElementById('driverLoginError');
+            if (msg) {
+                errEl.innerText = msg;
+                errEl.style.display = 'block';
+            } else {
+                errEl.style.display = 'none';
+            }
+            document.getElementById('driverLoginOverlay').style.display = 'flex';
+        }
+
+        function hideDriverLogin() {
+            document.getElementById('driverLoginOverlay').style.display = 'none';
+        }
+
+        function startDriverLoops() {
             loadDriverOrders();
             startGpsSimulation();
+            if (ordersInterval) clearInterval(ordersInterval);
+            ordersInterval = setInterval(loadDriverOrders, 8000);
+        }
 
-            // Auto-refresh driver orders every 8 seconds
-            setInterval(loadDriverOrders, 8000);
+        function applyDriverProfile(driver) {
+            if (driver && driver.name) {
+                const label = driver.vehicle ? `${driver.name} (${driver.vehicle})` : driver.name;
+                document.getElementById('driverHeaderName').innerText = label;
+                localStorage.setItem('ikhlas_driver_name', label);
+            }
+        }
+
+        async function checkDriverAuth() {
+            const savedName = localStorage.getItem('ikhlas_driver_name');
+            if (savedName) document.getElementById('driverHeaderName').innerText = savedName;
+            const token = localStorage.getItem('ikhlas_driver_token');
+            if (!token) {
+                showDriverLogin();
+                return;
+            }
+            try {
+                const res = await fetch('/api/driver/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token })
+                });
+                const data = await res.json();
+                if (data.valid) {
+                    applyDriverProfile(data.driver);
+                    hideDriverLogin();
+                    startDriverLoops();
+                } else {
+                    localStorage.removeItem('ikhlas_driver_token');
+                    showDriverLogin('انتهت جلسة السائق، يرجى تسجيل الدخول مجدداً');
+                }
+            } catch (_) {
+                // في حالة انقطاع الشبكة المؤقت مع وجود توكن محفوظ، اعرض آخر بيانات مخزنة
+                hideDriverLogin();
+                startDriverLoops();
+            }
+        }
+
+        async function submitDriverLogin(event) {
+            if (event) event.preventDefault();
+            const phone = document.getElementById('driverLoginPhone').value.trim();
+            const pin = document.getElementById('driverLoginPin').value.trim();
+            const errEl = document.getElementById('driverLoginError');
+            if (!pin) {
+                errEl.innerText = 'يرجى إدخال رمز الدخول (PIN)';
+                errEl.style.display = 'block';
+                return;
+            }
+            try {
+                const res = await fetch('/api/driver/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ phone, pin })
+                });
+                const data = await res.json();
+                if (res.ok && data.success && data.token) {
+                    localStorage.setItem('ikhlas_driver_token', data.token);
+                    applyDriverProfile(data.driver);
+                    document.getElementById('driverLoginPin').value = '';
+                    errEl.style.display = 'none';
+                    hideDriverLogin();
+                    startDriverLoops();
+                } else {
+                    errEl.innerText = data.error || 'رمز الدخول غير صحيح';
+                    errEl.style.display = 'block';
+                }
+            } catch (_) {
+                errEl.innerText = 'تعذر الاتصال بالسيرفر، تأكد من الإنترنت وحاول مرة أخرى';
+                errEl.style.display = 'block';
+            }
+        }
+
+        function logoutDriver() {
+            if (!confirm('هل تريد تسجيل خروج السائق؟')) return;
+            localStorage.removeItem('ikhlas_driver_token');
+            localStorage.removeItem('ikhlas_driver_name');
+            allOrders = [];
+            showDriverLogin();
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            checkDriverAuth();
         });
 
         // Load driver orders from server with offline cache resilience
         async function loadDriverOrders() {
             try {
-                const res = await fetch('/api/driver/orders');
+                const res = await fetch('/api/driver/orders', {
+                    headers: getDriverAuthHeaders()
+                });
+                if (res.status === 401 || res.status === 403) {
+                    localStorage.removeItem('ikhlas_driver_token');
+                    showDriverLogin('انتهت جلسة السائق، يرجى الدخول مجدداً');
+                    return;
+                }
                 if (!res.ok) throw new Error("Server status: " + res.status);
                 const data = await res.json();
                 allOrders = data || [];
@@ -954,13 +1101,18 @@
             try {
                 const res = await fetch(`/api/driver/orders/${orderId}/return`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getDriverAuthHeaders(),
                     body: JSON.stringify({
                         product_id: productId,
                         returned_cartons: qty,
                         return_reason: reason
                     })
                 });
+                if (res.status === 401 || res.status === 403) {
+                    localStorage.removeItem('ikhlas_driver_token');
+                    showDriverLogin('انتهت جلسة السائق، يرجى الدخول مجدداً');
+                    return;
+                }
 
                 const result = await res.json();
                 if (result.success) {
@@ -986,12 +1138,17 @@
             try {
                 const res = await fetch(`/api/driver/orders/${orderId}/deliver`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getDriverAuthHeaders(),
                     body: JSON.stringify({
                         collected_cash: order.total_amount,
                         driver_notes: 'تم التسليم باليد واستلام الكاش'
                     })
                 });
+                if (res.status === 401 || res.status === 403) {
+                    localStorage.removeItem('ikhlas_driver_token');
+                    showDriverLogin('انتهت جلسة السائق، يرجى الدخول مجدداً');
+                    return;
+                }
 
                 const result = await res.json();
                 if (result.success) {
@@ -1036,9 +1193,9 @@
                 currentLng += (Math.random() - 0.5) * 0.0005;
 
                 try {
-                    await fetch('/api/driver/location', {
+                    const gpsRes = await fetch('/api/driver/location', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: getDriverAuthHeaders(),
                         body: JSON.stringify({
                             lat: currentLat,
                             lng: currentLng,
@@ -1046,6 +1203,10 @@
                             heading: 90
                         })
                     });
+                    if (gpsRes.status === 401 || gpsRes.status === 403) {
+                        clearInterval(gpsInterval);
+                        gpsInterval = null;
+                    }
                 } catch (e) {
                     // silently ignore background gps sync fails
                 }

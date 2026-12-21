@@ -6,3 +6,6 @@ customer_app/.dart_tool/
 customer_app/.idea/
 .DS_Store
 Thumbs.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

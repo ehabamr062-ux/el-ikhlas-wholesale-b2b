@@ -3,17 +3,74 @@ const cors = require('cors');
 const compression = require('compression');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const sqlite3 = require('sqlite3').verbose();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// أمان السيرفر وحجب تفاصيل التقنية (Security Headers)
+// إعدادات الأمان والمصادقة من متغيرات البيئة
+const IS_PROD = process.env.NODE_ENV === 'production';
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
+const DRIVER_PIN = process.env.DRIVER_PIN || '1234';
+const TOKEN_SECRET = process.env.TOKEN_SECRET || crypto.randomBytes(32).toString('hex');
+const ADMIN_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 أيام
+const DRIVER_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;      // 24 ساعة
+
+if (IS_PROD) {
+    if (!process.env.ADMIN_PASS) console.warn('⚠️ [SECURITY] ADMIN_PASS غير مضبوط في متغيرات البيئة — يرجى تغييره فوراً!');
+    if (!process.env.DRIVER_PIN) console.warn('⚠️ [SECURITY] DRIVER_PIN غير مضبوط في متغيرات البيئة — يرجى تغييره فوراً!');
+    if (!process.env.TOKEN_SECRET) console.warn('⚠️ [SECURITY] TOKEN_SECRET غير مضبوط — سيتم إنهاء الجلسات عند إعادة تشغيل السيرفر.');
+}
+
+// مقارنة آمنة ضد هجمات التوقيت (Timing-Safe Compare)
+function safeEqual(a, b) {
+    const bufA = Buffer.from(String(a || ''), 'utf8');
+    const bufB = Buffer.from(String(b || ''), 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// توقيع والتحقق من توكنات الجلسات (HMAC-SHA256)
+function createSignedToken(payload, ttlMs) {
+    const now = Date.now();
+    const data = Buffer.from(JSON.stringify({ ...payload, iat: now, exp: now + ttlMs }), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(data).digest('base64url');
+    return `${data}.${sig}`;
+}
+
+function verifySignedToken(token) {
+    if (typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [data, sig] = parts;
+    const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(data).digest('base64url');
+    if (!safeEqual(sig, expectedSig)) return null;
+    try {
+        const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+        if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+        return parsed;
+    } catch (_) {
+        return null;
+    }
+}
+
+function extractBearerToken(req) {
+    const authHeader = req.headers['authorization'];
+    if (authHeader && authHeader.startsWith('Bearer ')) return authHeader.slice(7).trim();
+    if (req.headers['x-admin-token']) return String(req.headers['x-admin-token']).trim();
+    if (req.headers['x-driver-token']) return String(req.headers['x-driver-token']).trim();
+    return '';
+}
+
+// أمان السيرفر وحجب تفاصيل التقنية (Security Headers — Middleware موحد)
 app.disable('x-powered-by');
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-XSS-Protection', '1; mode=block');
-    // السماح بتضمين تطبيق الموبايل داخل مجسم الهاتف للمعاينة
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    // السماح بتضمين تطبيق الموبايل داخل مجسم الهاتف للمعاينة فقط
     if (!req.path.startsWith('/app') && !req.path.startsWith('/preview') && req.path !== '/معاينة_تطبيق_الموبايل.html') {
         res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     }
@@ -25,22 +82,40 @@ app.use(compression());
 app.use(cors({
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Token', 'X-Driver-Token']
 }));
 
 // حماية الذاكرة ومنع هجمات الإغراق بحزم ضخمة (Memory DoS Protection)
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
-// كاشينج ذكي للملفات الثابتة لفتح وفوري في المتصفح
-app.use(express.static(path.join(__dirname), {
-    maxAge: '1h',
-    setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) {
+// خدمة الملفات العامة المصرح بها فقط (منع كشف server.js أو قاعدة البيانات أو package.json نهائياً)
+const PUBLIC_FILES = new Map([
+    ['/', 'index.html'],
+    ['/index.html', 'index.html'],
+    ['/store', 'store.html'],
+    ['/store.html', 'store.html'],
+    ['/driver', 'driver.html'],
+    ['/driver.html', 'driver.html'],
+    ['/manifest.json', 'manifest.json'],
+    ['/service-worker.js', 'service-worker.js']
+]);
+for (const [routePath, fileName] of PUBLIC_FILES.entries()) {
+    app.get(routePath, (req, res) => {
+        const fullPath = path.join(__dirname, fileName);
+        if (!fs.existsSync(fullPath)) return res.status(404).send('Not found');
+        if (fileName.endsWith('.html') || fileName === 'service-worker.js') {
             res.setHeader('Cache-Control', 'no-cache');
+        } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
         }
-    }
-}));
+        res.sendFile(fullPath);
+    });
+}
+const publicDir = path.join(__dirname, 'public');
+if (fs.existsSync(publicDir)) {
+    app.use(express.static(publicDir, { maxAge: '1h' }));
+}
 
 // استضافة تطبيق الموبايل (فلاتر) للمعاينة المباشرة مع تسريع الكاش
 const flutterWebDir = path.join(__dirname, 'customer_app', 'build', 'web');
@@ -449,15 +524,6 @@ initDatabase();
 // 🔒 منظومة الحماية والأمان المتقدمة (Security Shield & Protection)
 // =========================================================================
 
-// 1. ترويسات الأمان HTTP (Security Headers)
-app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-XSS-Protection', '1; mode=block');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-});
-
 // 2. دالة تنقية وتطهير النصوص لمنع ثغرات الحقن و XSS
 function sanitizeText(str, maxLength = 250) {
     if (typeof str !== 'string') return '';
@@ -517,43 +583,50 @@ function checkCouponRateLimit(req, res, next) {
     next();
 }
 
-// 5. وسيط التحقق الأمني من صلاحيات المدير (Admin Authentication Middleware)
+// 5. وسيط التحقق الأمني من صلاحيات المدير (HMAC-SHA256 Signed Token)
 function requireAdminAuth(req, res, next) {
-    const authHeader = req.headers['authorization'];
-    const token = (authHeader && authHeader.startsWith('Bearer '))
-        ? authHeader.slice(7)
-        : (req.headers['x-admin-token'] || req.query.token);
-
+    const token = extractBearerToken(req);
     if (!token) {
         return res.status(401).json({ success: false, error: 'غير مصرح: يرجى تسجيل الدخول كمدير للنظام' });
     }
 
-    if (token === 'default_admin_token' || token === 'local_token_admin') {
+    const payload = verifySignedToken(token);
+    if (payload && payload.role === 'admin') {
+        req.admin = payload;
         return next();
     }
-
-    try {
-        const decoded = Buffer.from(token, 'base64').toString('ascii');
-        if (decoded.includes('ikhlas_admin_token_2026')) {
-            return next();
-        }
-    } catch (e) {}
 
     return res.status(403).json({ success: false, error: 'جلسة المدير غير صالحة أو منتهية، يرجى الدخول مجدداً' });
 }
 
+// 6. وسيط التحقق الأمني لشاشة السائق (يسمح للسائق أو المدير)
+function requireDriverAuth(req, res, next) {
+    const token = extractBearerToken(req);
+    if (!token) {
+        return res.status(401).json({ success: false, error: 'غير مصرح: يرجى تسجيل دخول السائق أولاً' });
+    }
+
+    const payload = verifySignedToken(token);
+    if (payload && (payload.role === 'driver' || payload.role === 'admin')) {
+        req.driver = payload;
+        return next();
+    }
+
+    return res.status(403).json({ success: false, error: 'جلسة السائق غير صالحة أو منتهية، يرجى تسجيل الدخول مجدداً' });
+}
+
 // ================= API ENDPOINTS =================
 
-// 0.1 Admin Authentication (مؤمن ضد التخمين)
+// 0.1 Admin Authentication (مؤمن ضد التخمين ومقارنة Timing-Safe وتوكن موقّع)
 app.post('/api/admin/login', checkLoginRateLimit, (req, res) => {
-    const { username, password } = req.body;
-    if (username === 'admin' && password === 'admin123') {
+    const { username, password } = req.body || {};
+    if (safeEqual(username, ADMIN_USER) && safeEqual(password, ADMIN_PASS)) {
         clearLoginFailures(req.clientIp);
-        const token = Buffer.from(`${username}:${Date.now()}:ikhlas_admin_token_2026`).toString('base64');
+        const token = createSignedToken({ sub: ADMIN_USER, role: 'admin', name: 'مدير مخازن الإخلاص' }, ADMIN_TOKEN_TTL_MS);
         return res.json({
             success: true,
             token: token,
-            admin: { name: 'مدير مخازن الإخلاص', username: username, role: 'super_admin' },
+            admin: { name: 'مدير مخازن الإخلاص', username: ADMIN_USER, role: 'admin' },
             message: 'تم تسجيل الدخول بنجاح إلى لوحة الإدارة'
         });
     }
@@ -562,14 +635,69 @@ app.post('/api/admin/login', checkLoginRateLimit, (req, res) => {
 });
 
 app.post('/api/admin/verify', (req, res) => {
-    const { token } = req.body;
-    if (token) {
-        try {
-            const decoded = Buffer.from(token, 'base64').toString('ascii');
-            if (decoded.includes('ikhlas_admin_token_2026')) {
-                return res.json({ valid: true, admin: { name: 'مدير مخازن الإخلاص', role: 'super_admin' } });
+    const token = (req.body && req.body.token) || extractBearerToken(req);
+    const payload = verifySignedToken(token);
+    if (payload && payload.role === 'admin') {
+        return res.json({ valid: true, admin: { name: payload.name || 'مدير مخازن الإخلاص', role: 'admin' } });
+    }
+    return res.status(401).json({ valid: false });
+});
+
+// 0.1.2 Driver Authentication (دخول السائق برمز PIN + رقم الهاتف اختياري)
+app.post('/api/driver/login', checkLoginRateLimit, (req, res) => {
+    const { phone, pin } = req.body || {};
+    const cleanPin = String(pin || '').trim();
+    const cleanPhone = sanitizeText(String(phone || ''), 20).replace(/[^\d+]/g, '');
+
+    if (!cleanPin) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال رمز الدخول (PIN)' });
+    }
+
+    if (!safeEqual(cleanPin, DRIVER_PIN)) {
+        recordLoginFailure(req.clientIp);
+        return res.status(401).json({ success: false, error: 'رمز الدخول (PIN) غير صحيح' });
+    }
+
+    clearLoginFailures(req.clientIp);
+    const issueDriverToken = (driverInfo) => {
+        const token = createSignedToken({
+            sub: driverInfo.phone || 'driver-1',
+            role: 'driver',
+            name: driverInfo.name || 'سائق التوزيع (تروسيكل 1)',
+            vehicle: driverInfo.vehicle || 'تروسيكل 1'
+        }, DRIVER_TOKEN_TTL_MS);
+        return res.json({
+            success: true,
+            token,
+            driver: driverInfo,
+            message: 'تم تسجيل دخول السائق بنجاح'
+        });
+    };
+
+    if (cleanPhone) {
+        db.get("SELECT name, phone, branch_or_vehicle FROM employees WHERE phone = ? LIMIT 1", [cleanPhone], (err, emp) => {
+            if (!err && emp) {
+                return issueDriverToken({
+                    name: emp.name,
+                    phone: emp.phone,
+                    vehicle: emp.branch_or_vehicle || 'تروسيكل 1'
+                });
             }
-        } catch (e) {}
+            return issueDriverToken({ name: 'سائق التوزيع (تروسيكل 1)', phone: cleanPhone, vehicle: 'تروسيكل 1' });
+        });
+    } else {
+        return issueDriverToken({ name: 'سائق التوزيع (تروسيكل 1)', phone: '', vehicle: 'تروسيكل 1' });
+    }
+});
+
+app.post('/api/driver/verify', (req, res) => {
+    const token = (req.body && req.body.token) || extractBearerToken(req);
+    const payload = verifySignedToken(token);
+    if (payload && (payload.role === 'driver' || payload.role === 'admin')) {
+        return res.json({
+            valid: true,
+            driver: { name: payload.name || 'سائق التوزيع', vehicle: payload.vehicle || 'تروسيكل 1', role: payload.role }
+        });
     }
     return res.status(401).json({ valid: false });
 });
@@ -809,7 +937,9 @@ app.post('/api/orders', (req, res) => {
             let storeId = storeRow ? storeRow.id : null;
             
             const proceedWithOrder = (sId) => {
-                const orderNum = "IKH-" + Date.now().toString().slice(-6);
+                const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                const tempOrderNum = `TMP-${crypto.randomUUID()}`;
+                let orderNum = `IKH-${dateTag}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
                 const placeholders = productIds.map(() => '?').join(',');
                 
                 // جلب الأسعار والتكلفة الحقيقية من قاعدة البيانات حصراً (منع التلاعب بالأسعار نهائياً)
@@ -843,6 +973,7 @@ app.post('/api/orders', (req, res) => {
 
                         validatedItems.push({
                             id: pid,
+                            name: prod.name || `صنف #${pid}`,
                             qty: itQty,
                             price: itPrice,
                             cost: itCost,
@@ -887,9 +1018,11 @@ app.post('/api/orders', (req, res) => {
                             (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, driver_notes)
                             VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?)`;
 
-                        db.run(insertOrderSql, [orderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeNotes], function(err) {
+                        db.run(insertOrderSql, [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeNotes], function(err) {
                             if (err) return res.status(500).json({ error: err.message });
                             const orderId = this.lastID;
+                            orderNum = `IKH-${dateTag}-${String(orderId).padStart(4, '0')}`;
+                            db.run("UPDATE orders SET order_number = ? WHERE id = ?", [orderNum, orderId]);
 
                         const itemStmt = db.prepare(`INSERT INTO order_items (order_id, product_id, quantity_cartons, unit_price, unit_cost, subtotal) VALUES (?, ?, ?, ?, ?, ?)`);
                         validatedItems.forEach(it => {
@@ -987,8 +1120,8 @@ app.delete('/api/orders/:id', requireAdminAuth, (req, res) => {
     });
 });
 
-// 10. Dashboard Stats
-app.get('/api/stats', (req, res) => {
+// 10. Dashboard Stats (محمي بصلاحيات الإدارة)
+app.get('/api/stats', requireAdminAuth, (req, res) => {
     const stats = {
         totalProducts: 0,
         totalOrders: 0,
@@ -1981,11 +2114,13 @@ app.post('/api/admin/ai/campaign', requireAdminAuth, (req, res) => {
     const { campaign_type, custom_product, custom_discount } = req.body;
     let text = '';
 
+    const storeLink = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}/store`;
+
     if (campaign_type === 'slow_oil') {
         text = `🔔 عرض خاص لأصحاب السوبرماركت والبقالة في كفر حمزة والخانكة! 🚚
 احصل الآن على كرتونة زيت الهضبة أو أوليكس بأفضل سعر جملة في السوق، ومع كل 5 كراتين ستحصل على كرتونة مياه غازية أو خصم ${custom_discount || 50} ج.م فوري بكود: (OIL50)!
 التروسيكل بيحمّل دلوقتي ومستعد يوصلك حتى باب المحل في دقائق!
-اطلب بضغطة زر من تطبيق الإخلاص: http://localhost:5000/app`;
+اطلب بضغطة زر من متجر الإخلاص: ${storeLink}`;
     } else if (campaign_type === 'weekend_deal') {
         text = `🎉 خميسك بضاعة وأرباح مع مشروع الإخلاص للجملة والتوزيع! 📦
 جهّز محلك لطلبات نهاية الأسبوع:
@@ -2259,8 +2394,8 @@ app.get('/api/categories/expanded', (req, res) => {
 // 17. منظومة سائق التروسيكل، المرتجعات الفورية على باب المحل، والأرباح الحقيقية
 // =========================================================================
 
-// 17.1 جلب طلبيات التروسيكل مع تفاصيل البضاعة والمرتجعات السابقة
-app.get('/api/driver/orders', (req, res) => {
+// 17.1 جلب طلبيات التروسيكل مع تفاصيل البضاعة والمرتجعات السابقة (محمي بصلاحية السائق أو المدير)
+app.get('/api/driver/orders', requireDriverAuth, (req, res) => {
     const sql = `
         SELECT o.*, z.name as zone_name, s.store_name, s.owner_name, s.phone as store_phone, s.address_details, s.landmark
         FROM orders o
@@ -2321,8 +2456,8 @@ app.get('/api/driver/orders', (req, res) => {
     });
 });
 
-// 17.2 تسجيل مرتجع فوري على باب المحل بسعر الفاتورة الأصلي التاريخي (مؤمن ضد التكرار)
-app.post('/api/driver/orders/:id/return', (req, res) => {
+// 17.2 تسجيل مرتجع فوري على باب المحل بسعر الفاتورة الأصلي التاريخي (مؤمن ضد التكرار وبصلاحية السائق أو المدير)
+app.post('/api/driver/orders/:id/return', requireDriverAuth, (req, res) => {
     const orderId = parseInt(req.params.id, 10);
     const { product_id, returned_cartons, return_reason } = req.body;
 
@@ -2517,8 +2652,8 @@ app.post('/api/admin/returns', requireAdminAuth, (req, res) => {
     });
 });
 
-// 17.3 تسليم الطلبية وتحصيل الكاش وإغلاق الفاتورة مع حساب الأرباح (مؤمن ضد التكرار)
-app.post('/api/driver/orders/:id/deliver', (req, res) => {
+// 17.3 تسليم الطلبية وتحصيل الكاش وإغلاق الفاتورة مع حساب الأرباح (مؤمن ضد التكرار وبصلاحية السائق أو المدير)
+app.post('/api/driver/orders/:id/deliver', requireDriverAuth, (req, res) => {
     const orderId = parseInt(req.params.id, 10);
     const { collected_cash, driver_notes } = req.body;
 
@@ -2573,7 +2708,7 @@ let driverGps = {
     lastUpdate: new Date().toISOString()
 };
 
-app.post('/api/driver/location', (req, res) => {
+app.post('/api/driver/location', requireDriverAuth, (req, res) => {
     const { lat, lng, speed, heading } = req.body;
     const nLat = parseFloat(lat);
     const nLng = parseFloat(lng);
@@ -2596,7 +2731,6 @@ app.get(['/api/driver/location', '/api/driver/location/:order_id'], (req, res) =
         success: true,
         vehicle: 'تروسيكل الإخلاص 1',
         driver_name: 'سائق تروسيكل الإخلاص (خط كفر حمزة)',
-        phone: '01012345678',
         ...driverGps
     });
 });
@@ -2658,18 +2792,11 @@ app.get('/api/admin/profit-analytics', requireAdminAuth, (req, res) => {
     });
 });
 
-// 17.6 واجهة سائق التروسيكل للموبايل
-app.get('/driver', (req, res) => {
-    res.sendFile(path.join(__dirname, 'driver.html'));
-});
-
-app.get('/store', (req, res) => {
-    res.sendFile(path.join(__dirname, 'store.html'));
-});
-
-// 17.7 واجهة معاينة تطبيق الموبايل داخل مجسم هاتف ذكي
+// 17.6 واجهة معاينة تطبيق الموبايل داخل مجسم هاتف ذكي (إن وُجدت)
 app.get(['/preview', '/mobile'], (req, res) => {
-    res.sendFile(path.join(__dirname, 'معاينة_تطبيق_الموبايل.html'));
+    const previewPath = path.join(__dirname, 'معاينة_تطبيق_الموبايل.html');
+    if (!fs.existsSync(previewPath)) return res.redirect('/store');
+    res.sendFile(previewPath);
 });
 
 // معالجة مسارات API غير المعرفة 404 بدقة

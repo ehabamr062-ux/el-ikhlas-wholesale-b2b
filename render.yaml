@@ -8,9 +8,19 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ADMIN_USER
+        sync: false
+      - key: ADMIN_PASS
+        sync: false
+      - key: DRIVER_PIN
+        sync: false
+      - key: TOKEN_SECRET
+        sync: false
       - key: TG_BOT_TOKEN
         sync: false
       - key: TG_CHAT_ID
         sync: false
+      # تحذير: خطة Render المجانية لا تحتفظ بالملفات المحلية بعد إعادة التشغيل أو Deploy.
+      # في الإنتاج، استخدم Persistent Disk (خطة مدفوعة) أو قاعدة بيانات سحابية دائمة، مع تفعيل نسخ تليجرام الاحتياطية.
       - key: DATABASE_PATH
         value: ./database/database.sqlite

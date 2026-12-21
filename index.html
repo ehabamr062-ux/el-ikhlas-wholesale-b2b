@@ -2133,7 +2133,7 @@
                     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; padding-top:14px; border-top:1px solid var(--slate-200);">
                         <button class="btn-action" onclick="saveStoreSettings()"><i class="fa-solid fa-check"></i> حفظ وتطبيق على تطبيق التاجر فوراً</button>
                         <button class="btn-action" style="background:#0284c7;" onclick="triggerTelegramBackup()"><i class="fa-brands fa-telegram"></i> إرسال نسخة احتياطية إلى تليجرام</button>
-                        <a href="/api/admin/backup" target="_blank" class="btn-action" style="background:#334155; text-decoration:none;"><i class="fa-solid fa-download"></i> تنزيل نسخة SQLite</a>
+                        <button type="button" class="btn-action" style="background:#334155;" onclick="downloadDatabaseBackup()"><i class="fa-solid fa-download"></i> تنزيل نسخة SQLite</button>
                     </div>
                 </div>
             </section>
@@ -3366,12 +3366,11 @@
                 <form onsubmit="submitAdminLogin(event)">
                     <div class="form-group" style="text-align: right;">
                         <label class="form-label">اسم المستخدم أو الهاتف:</label>
-                        <input type="text" id="adminLoginUsername" class="form-input" value="admin">
+                        <input type="text" id="adminLoginUsername" class="form-input" placeholder="أدخل اسم المستخدم" autocomplete="username">
                     </div>
                     <div class="form-group" style="text-align: right; margin-bottom: 20px;">
                         <label class="form-label">كلمة المرور:</label>
-                        <input type="password" id="adminLoginPassword" class="form-input" value="admin123">
-                        <small style="color: var(--slate-400); font-size: 0.74rem;">افتراضي: admin / admin123</small>
+                        <input type="password" id="adminLoginPassword" class="form-input" placeholder="أدخل كلمة المرور" autocomplete="current-password">
                     </div>
                     <button type="submit" class="btn-action" style="width: 100%; justify-content: center; padding: 12px; font-size: 1rem;">
                         <i class="fa-solid fa-right-to-bracket"></i> دخول المنظومة
@@ -3385,7 +3384,7 @@
          5. السكربتات البرمجية والربط اللحظي (JavaScript)
          ======================================================== -->
     <script>
-        const API_BASE = (window.location.protocol === 'file:' || !window.location.origin || window.location.origin === 'null' || !window.location.port || window.location.port !== '5000')
+        const API_BASE = (window.location.protocol === 'file:' || !window.location.origin || window.location.origin === 'null')
             ? 'http://localhost:5000'
             : window.location.origin;
 
@@ -3400,13 +3399,12 @@
                 .replace(/'/g, '&#039;');
         }
 
-        // جلب توكن المدير
+        // جلب توكن المدير بدون أي توكن افتراضي غير آمن
         function getAdminAuthHeaders() {
-            const token = localStorage.getItem('ikhlas_admin_token') || 'default_admin_token';
-            return {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-            };
+            const token = localStorage.getItem('ikhlas_admin_token') || '';
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            return headers;
         }
 
         // ==========================================
@@ -4234,15 +4232,24 @@ ${itemsText}
                 const res = await fetch(`${API_BASE}/api/admin/profit-analytics`, {
                     headers: getAdminAuthHeaders()
                 });
+                if (res.status === 401 || res.status === 403) {
+                    localStorage.removeItem('ikhlas_admin_token');
+                    showLoginModal();
+                    return;
+                }
                 const analytics = await res.json();
                 
                 document.getElementById('statRevenue').innerText = `${(analytics.totalRevenue || 0).toLocaleString('ar-EG')} ج.م`;
                 document.getElementById('statNetProfit').innerText = `${(analytics.netProfit || 0).toLocaleString('ar-EG')} ج.م (${analytics.profitMarginPercent || 0}%)`;
                 document.getElementById('statReturns').innerText = `${(analytics.totalReturnsAmount || 0).toLocaleString('ar-EG')} ج.م`;
 
-                const resStats = await fetch(`${API_BASE}/api/stats`);
-                const stats = await resStats.json();
-                document.getElementById('statOrdersCount').innerText = `${stats.totalOrders || 3} طلبية`;
+                const resStats = await fetch(`${API_BASE}/api/stats`, {
+                    headers: getAdminAuthHeaders()
+                });
+                if (resStats.ok) {
+                    const stats = await resStats.json();
+                    document.getElementById('statOrdersCount').innerText = `${stats.totalOrders ?? 0} طلبية`;
+                }
                 
                 // Render recent returns
                 const returnsTbody = document.getElementById('returnsTableBody');
@@ -6220,7 +6227,7 @@ ${itemsText}
 `🔔 عرض خاص لأصحاب السوبرماركت والبقالة في كفر حمزة والخانكة! 🚚
 احصل الآن على كرتونة زيت الهضبة أو أوليكس بأفضل سعر جملة في السوق، ومع كل 5 كراتين ستحصل على كرتونة مياه غازية أو خصم 50 ج.م فوري بكود: (OIL50)!
 التروسيكل بيحمّل دلوقتي ومستعد يوصلك حتى باب المحل في دقائق!
-اطلب بضغطة زر من تطبيق الإخلاص: http://localhost:5000/app`;
+اطلب بضغطة زر من متجر الإخلاص: ${API_BASE}/store`;
             } else if (type === 'weekend_deal') {
                 output.innerText = 
 `🎉 خميسك بضاعة وأرباح مع مشروع الإخلاص للجملة والتوزيع! 📦
@@ -6823,8 +6830,12 @@ ${itemsText}
                     showLoginModal();
                 }
             } catch (_) {
-                hideLoginModal();
-                loadInitialData();
+                showLoginModal();
+                const errDiv = document.getElementById('adminLoginError');
+                if (errDiv) {
+                    errDiv.innerText = 'تعذر التحقق من الجلسة: تأكد من اتصال السيرفر وحاول مجدداً';
+                    errDiv.style.display = 'block';
+                }
             }
         }
 
@@ -6855,8 +6866,9 @@ ${itemsText}
                     body: JSON.stringify({ username, password })
                 });
                 const data = await res.json();
-                if (data.success && data.token) {
+                if (res.ok && data.success && data.token) {
                     localStorage.setItem('ikhlas_admin_token', data.token);
+                    document.getElementById('adminLoginPassword').value = '';
                     errDiv.style.display = 'none';
                     hideLoginModal();
                     loadInitialData();
@@ -6865,15 +6877,8 @@ ${itemsText}
                     errDiv.style.display = 'block';
                 }
             } catch (_) {
-                if (username === 'admin' && password === 'admin123') {
-                    localStorage.setItem('ikhlas_admin_token', 'local_token_admin');
-                    errDiv.style.display = 'none';
-                    hideLoginModal();
-                    loadInitialData();
-                } else {
-                    errDiv.innerText = 'اسم المستخدم أو كلمة المرور غير صحيحة';
-                    errDiv.style.display = 'block';
-                }
+                errDiv.innerText = 'تعذر الاتصال بالسيرفر، يرجى التأكد من تشغيل الخادم وحاول مجدداً';
+                errDiv.style.display = 'block';
             }
         }
 
