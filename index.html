@@ -4505,7 +4505,7 @@ ${itemsText}
                             <button type="button" onclick="openWalletCreditModal(${s.id})" title="شحن محفظة / صرف بونص كاش باك" style="padding:4px 8px; background:#8b5cf6; color:#fff; border:none; border-radius:6px; cursor:pointer;">
                                 <i class="fa-solid fa-wallet"></i> شحن
                             </button>
-                            <button type="button" onclick="manageCustomerPin(${s.id}, ${JSON.stringify(String(s.store_name || ''))}, ${Boolean(s.has_pin)})" title="تعيين أو تصفير رمز PIN للتاجر" style="padding:4px 8px; background:#0f172a; color:#fff; border:none; border-radius:6px; cursor:pointer;">
+                            <button type="button" data-pin-customer-id="${s.id}" data-pin-store-name="${encodeURIComponent(String(s.store_name || ''))}" data-pin-has-pin="${Boolean(s.has_pin)}" onclick="manageCustomerPinFromButton(this)" title="تعيين أو تصفير رمز PIN للتاجر" style="padding:4px 8px; background:#0f172a; color:#fff; border:none; border-radius:6px; cursor:pointer;">
                                 <i class="fa-solid fa-key"></i> PIN
                             </button>
                             <button type="button" onclick="openEditCustomerModal(${s.id}, '${escapeHtml(s.store_name)}', ${s.credit_limit || 0}, ${s.wallet_balance || 0}, ${s.monthly_target_cartons || 0})" style="padding:4px 8px; background:var(--brand-green); color:#fff; border:none; border-radius:6px; cursor:pointer;">
@@ -4515,6 +4515,10 @@ ${itemsText}
                     </td>
                 </tr>
             `).join('');
+        }
+
+        function manageCustomerPinFromButton(btn) {
+            manageCustomerPin(Number(btn.dataset.pinCustomerId), decodeURIComponent(btn.dataset.pinStoreName || ''), btn.dataset.pinHasPin === 'true');
         }
 
         async function manageCustomerPin(customerId, storeName, hasPin) {

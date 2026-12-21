@@ -1362,8 +1362,8 @@ app.get('/api/config', (req, res) => {
     db.all("SELECT setting_key, setting_value FROM system_settings", (err, rows) => {
         const settingsMap = {
             storeName: baseCfg.appName || "الإخلاص للجملة والتوزيع",
-            minOrderAmount: 0,
-            freeDeliveryThreshold: 0,
+            minOrderAmount: (baseCfg.delivery && baseCfg.delivery.minOrderAmountEGP) || 1500,
+            freeDeliveryThreshold: (baseCfg.delivery && baseCfg.delivery.freeDeliveryThresholdEGP) || 2500,
             headquarters: "",
             contactPhone: ""
         };
@@ -1739,14 +1739,24 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 throw new HttpError(400, "لا توجد أصناف صالحة مسجلة");
             }
 
-            // 2.4 التحقق من الحد الأدنى للطلب ورسوم التوصيل حسب المنطقة من الإعدادات
+            // 2.4 الحد الأدنى والتوصيل المجاني من إعدادات لوحة التحكم (system_settings) أولاً،
+            // وبنفس القيم الافتراضية المعروضة في الواجهة عند غياب إعداد محفوظ.
             let appCfg = {};
             const cfgFile = path.join(__dirname, 'config', 'app_config.json');
             if (fs.existsSync(cfgFile)) {
                 try { appCfg = JSON.parse(fs.readFileSync(cfgFile, 'utf-8')); } catch (_) {}
             }
-            const minOrderAmt = parseFloat(appCfg.minOrderAmount || (appCfg.delivery && appCfg.delivery.minOrderAmountEGP)) || 0;
-            const freeDelivThreshold = parseFloat(appCfg.freeDeliveryThreshold || (appCfg.delivery && appCfg.delivery.freeDeliveryThresholdEGP)) || 0;
+            const settingRows = await dbAllAsync(
+                "SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('minOrderAmount', 'freeDeliveryThreshold')"
+            ).catch(() => []);
+            const savedSettings = {};
+            (settingRows || []).forEach(r => { savedSettings[r.setting_key] = r.setting_value; });
+            const minOrderAmt = savedSettings.minOrderAmount !== undefined
+                ? (parseFloat(savedSettings.minOrderAmount) || 0)
+                : (parseFloat(appCfg.minOrderAmount || (appCfg.delivery && appCfg.delivery.minOrderAmountEGP)) || 1500);
+            const freeDelivThreshold = savedSettings.freeDeliveryThreshold !== undefined
+                ? (parseFloat(savedSettings.freeDeliveryThreshold) || 0)
+                : (parseFloat(appCfg.freeDeliveryThreshold || (appCfg.delivery && appCfg.delivery.freeDeliveryThresholdEGP)) || 2500);
             if (minOrderAmt > 0 && itemsSubtotal < minOrderAmt) {
                 throw new HttpError(400, `عفواً، الحد الأدنى لقيمة الطلبية هو ${minOrderAmt.toLocaleString('ar-EG')} ج.م (الإجمالي الحالي: ${itemsSubtotal.toLocaleString('ar-EG')} ج.م).`);
             }
