@@ -3274,7 +3274,8 @@ async function buildTricycleRunReport(runId) {
     );
 
     const pendingRow = await dbGetAsync(
-        "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
+        "SELECT COUNT(*) as cnt FROM orders WHERE tricycle_run_id = ? AND status = 'خرج للتوصيل بالتروسيكل'",
+        [runId]
     );
     const pendingOrdersCount = pendingRow ? (pendingRow.cnt || 0) : 0;
 
@@ -3358,8 +3359,10 @@ async function buildTricycleRunReport(runId) {
 app.get('/api/admin/tricycle-runs', requireAdminAuth, async (req, res) => {
     try {
         const runs = await dbAllAsync(
-            `SELECT * FROM tricycle_runs
-             ORDER BY CASE WHEN status = 'جاري التوزيع' THEN 0 ELSE 1 END, id DESC`
+            `SELECT tr.*,
+                    (SELECT COUNT(*) FROM orders o WHERE o.tricycle_run_id = tr.id AND o.status = 'خرج للتوصيل بالتروسيكل') as pending_orders_count
+             FROM tricycle_runs tr
+             ORDER BY CASE WHEN tr.status = 'جاري التوزيع' THEN 0 ELSE 1 END, tr.id DESC`
         );
         const pendingRow = await dbGetAsync(
             "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
@@ -3435,12 +3438,14 @@ app.post('/api/admin/tricycle-runs/:id/close', requireAdminAuth, async (req, res
                 throw new HttpError(400, 'هذه اليومية تم تقفيلها مسبقاً');
             }
 
+            // حساب الطلبات المعلقة الخاصة بهذه اليومية فقط (لا يتأثر بيوميات سائقين آخرين)
             const pendingRow = await dbGetAsync(
-                "SELECT COUNT(*) as cnt FROM orders WHERE status = 'خرج للتوصيل بالتروسيكل'"
+                "SELECT COUNT(*) as cnt FROM orders WHERE tricycle_run_id = ? AND status = 'خرج للتوصيل بالتروسيكل'",
+                [runId]
             );
             const pendingCount = pendingRow ? (pendingRow.cnt || 0) : 0;
             if (pendingCount > 0 && !confirmWithPending) {
-                const err = new HttpError(409, `لا يمكن تقفيل اليومية لوجود (${pendingCount}) طلبية ما زالت قيد التوصيل بالتروسيكل. يلزم تأكيد التقفيل صراحةً.`);
+                const err = new HttpError(409, `لا يمكن تقفيل هذه اليومية لوجود (${pendingCount}) طلبية تابعة لها ما زالت قيد التوصيل بالتروسيكل. يلزم تأكيد التقفيل صراحةً.`);
                 err.payload = { requiresConfirmation: true, pendingOrdersCount: pendingCount };
                 throw err;
             }
@@ -3480,7 +3485,7 @@ app.get('/api/admin/tricycle-runs/:id/report', requireAdminAuth, async (req, res
     }
 });
 
-// 17.3 تسليم الطلبية وتحصيل الكاش وربطها باليومية المفتوحة (مغلف بـ Transaction ومؤمن ضد التكرار)
+// 17.3 تسليم الطلبية وتحصيل الكاش وربطها بيومية السائق نفسه فقط (بدون أي fallback ليومية سائق آخر)
 app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) => {
     const orderId = parseInt(req.params.id, 10);
     const { collected_cash, driver_notes, tricycle_run_id } = req.body || {};
@@ -3508,22 +3513,41 @@ app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) =
                 : Math.max(0, (collected_cash !== undefined && collected_cash !== null) ? parseFloat(collected_cash) : expectedCash);
             const cleanNotes = sanitizeText(driver_notes, 200);
 
-            // ربط الطلبية باليومية المفتوحة للسائق (أو آخر يومية مفتوحة إن لم يتطابق الاسم)
+            // ربط صارم: إما بيومية محددة صراحةً (مفتوحة)، أو بيومية الطلب المسندة مسبقاً (مفتوحة)، أو بيومية مفتوحة مطابقة لاسم السائق نفسه.
+            // ممنوع تماماً اختيار يومية مفتوحة لسائق آخر!
             let activeRun = null;
-            const reqRunId = parseInt(tricycle_run_id, 10);
-            if (!isNaN(reqRunId) && reqRunId > 0) {
-                activeRun = await dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ? AND status = 'جاري التوزيع'", [reqRunId]);
-            }
-            if (!activeRun && req.driver && req.driver.name) {
+            let unlinkedWarning = null;
+            const hasExplicitRunId = tricycle_run_id !== undefined && tricycle_run_id !== null && String(tricycle_run_id).trim() !== '';
+            if (hasExplicitRunId) {
+                const reqRunId = parseInt(tricycle_run_id, 10);
+                if (isNaN(reqRunId) || reqRunId <= 0) {
+                    throw new HttpError(400, 'معرف اليومية المحدد غير صالح');
+                }
+                activeRun = await dbGetAsync("SELECT * FROM tricycle_runs WHERE id = ?", [reqRunId]);
+                if (!activeRun) {
+                    throw new HttpError(404, 'اليومية المحددة غير موجودة');
+                }
+                if (activeRun.status !== 'جاري التوزيع') {
+                    throw new HttpError(400, 'اليومية المحددة تم تقفيلها مسبقاً ولا يمكن تسجيل تسليمات عليها');
+                }
+            } else if (order.tricycle_run_id) {
+                activeRun = await dbGetAsync(
+                    "SELECT * FROM tricycle_runs WHERE id = ? AND status = 'جاري التوزيع'",
+                    [order.tricycle_run_id]
+                );
+                if (!activeRun) {
+                    unlinkedWarning = 'تم التسليم بنجاح، لكن اليومية المسندة لهذا الطلب مقفلة ولم يُضف الكاش إلى أي يومية أخرى.';
+                }
+            } else if (req.driver && req.driver.name) {
                 activeRun = await dbGetAsync(
                     "SELECT * FROM tricycle_runs WHERE LOWER(TRIM(driver_name)) = LOWER(TRIM(?)) AND status = 'جاري التوزيع' ORDER BY id DESC LIMIT 1",
                     [req.driver.name]
                 );
-            }
-            if (!activeRun) {
-                activeRun = await dbGetAsync(
-                    "SELECT * FROM tricycle_runs WHERE status = 'جاري التوزيع' ORDER BY id DESC LIMIT 1"
-                );
+                if (!activeRun) {
+                    unlinkedWarning = `تنبيه: لا توجد يومية مفتوحة باسم السائق (${req.driver.name})، فتم تسجيل التسليم بدون ربطه بأي يومية أخرى.`;
+                }
+            } else {
+                unlinkedWarning = 'تنبيه: لم تُحدد يومية مفتوحة مطابقة، فتم تسجيل التسليم بدون ربطه بأي يومية.';
             }
 
             await dbRunAsync(
@@ -3551,17 +3575,20 @@ app.post('/api/driver/orders/:id/deliver', requireDriverAuth, async (req, res) =
                 status: newStatus,
                 collectedCash: finalCash,
                 netProfit: order.net_profit,
-                tricycleRunId: activeRun ? activeRun.id : null
+                tricycleRunId: activeRun ? activeRun.id : null,
+                warning: unlinkedWarning
             };
         });
 
+        const baseMsg = `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${result.netProfit} ج.م`;
         res.json({
             success: true,
             status: result.status,
             collectedCash: result.collectedCash,
             netProfit: result.netProfit,
             tricycleRunId: result.tricycleRunId,
-            message: `تم تسليم الطلبية وإغلاق الفاتورة بنجاح! صافي الربح المحقق: ${result.netProfit} ج.م`
+            warning: result.warning || undefined,
+            message: result.warning ? `${baseMsg}\n${result.warning}` : baseMsg
         });
     } catch (err) {
         if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
