@@ -1739,6 +1739,18 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 throw new HttpError(400, "لا توجد أصناف صالحة مسجلة");
             }
 
+            // 2.4 التحقق من الحد الأدنى للطلب ورسوم التوصيل حسب المنطقة من الإعدادات
+            let appCfg = {};
+            const cfgFile = path.join(__dirname, 'config', 'app_config.json');
+            if (fs.existsSync(cfgFile)) {
+                try { appCfg = JSON.parse(fs.readFileSync(cfgFile, 'utf-8')); } catch (_) {}
+            }
+            const minOrderAmt = parseFloat(appCfg.minOrderAmount || (appCfg.delivery && appCfg.delivery.minOrderAmountEGP)) || 0;
+            const freeDelivThreshold = parseFloat(appCfg.freeDeliveryThreshold || (appCfg.delivery && appCfg.delivery.freeDeliveryThresholdEGP)) || 0;
+            if (minOrderAmt > 0 && itemsSubtotal < minOrderAmt) {
+                throw new HttpError(400, `عفواً، الحد الأدنى لقيمة الطلبية هو ${minOrderAmt.toLocaleString('ar-EG')} ج.م (الإجمالي الحالي: ${itemsSubtotal.toLocaleString('ar-EG')} ج.م).`);
+            }
+
             // 2.5 التحقق من كوبون الخصم وتطبيقه داخل نفس المعاملة (إن وُجد)
             let discountAmount = 0;
             let appliedCouponCode = '';
@@ -1769,7 +1781,18 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 const couponNote = `كوبون: ${appliedCouponCode} (-${discountAmount} ج.م)`;
                 finalNotes = finalNotes ? `${finalNotes} | ${couponNote}` : couponNote;
             }
-            const totalAmount = Math.max(0, Math.round((itemsSubtotal - discountAmount) * 100) / 100);
+
+            // 2.6 رسوم التوصيل حسب المنطقة (تُعفى تلقائياً عند بلوغ حد التوصيل المجاني)
+            const zoneRow = await dbGetAsync("SELECT name, delivery_fee FROM zones WHERE id = ?", [cleanZoneId]);
+            const zoneFee = zoneRow ? (parseFloat(zoneRow.delivery_fee) || 0) : 0;
+            const freeDeliveryApplied = freeDelivThreshold > 0 && itemsSubtotal >= freeDelivThreshold;
+            const deliveryFee = freeDeliveryApplied ? 0 : Math.max(0, Math.round(zoneFee * 100) / 100);
+            if (deliveryFee > 0) {
+                const feeNote = `رسوم توصيل (${zoneRow ? zoneRow.name : 'المنطقة'}): +${deliveryFee} ج.م`;
+                finalNotes = finalNotes ? `${finalNotes} | ${feeNote}` : feeNote;
+            }
+
+            const totalAmount = Math.max(0, Math.round((itemsSubtotal - discountAmount + deliveryFee) * 100) / 100);
 
             // 3. التحقق الصارم من وجود التاجر وسقف الآجل ورصيد المحفظة داخل قفل BEGIN IMMEDIATE
             const storeInfo = await dbGetAsync(
@@ -1863,6 +1886,9 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             return {
                 orderId,
                 orderNum,
+                itemsSubtotal,
+                deliveryFee,
+                freeDeliveryApplied,
                 totalAmount,
                 discountAmount,
                 couponCode: appliedCouponCode,
@@ -1881,6 +1907,9 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             success: true,
             orderId: result.orderId,
             orderNumber: result.orderNum,
+            itemsSubtotal: result.itemsSubtotal,
+            deliveryFee: result.deliveryFee,
+            freeDeliveryApplied: result.freeDeliveryApplied,
             totalAmount: result.totalAmount,
             discountAmount: result.discountAmount,
             couponCode: result.couponCode || null,
@@ -2381,6 +2410,107 @@ app.get('/api/customer/statement', requireCustomerAuth, async (req, res) => {
     } catch (err) {
         console.error('[Customer Statement Error]', err.message);
         return res.status(500).json({ error: 'تعذر تحميل كشف الحساب حالياً' });
+    }
+});
+
+// 14.2.0.1 تقارير مشتريات التاجر ومساعد النواقص (محمي ومحصور بتاجر الجلسة فقط)
+app.get('/api/customer/analytics', requireCustomerAuth, async (req, res) => {
+    const requestedPhone = normalizePhone(req.query.phone || '');
+    if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
+        return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض تقارير تاجر آخر' });
+    }
+    try {
+        let storeId = req.customer ? req.customer.storeId : null;
+        if (!storeId && requestedPhone) {
+            const st = await dbGetAsync("SELECT id FROM stores WHERE phone = ?", [requestedPhone]);
+            if (st) storeId = st.id;
+        }
+        if (!storeId) return res.status(404).json({ error: 'بيانات التاجر غير موجودة' });
+
+        const ordersSummary = await dbGetAsync(
+            `SELECT COUNT(*) as total_orders,
+                    COALESCE(SUM(total_cartons), 0) as total_cartons,
+                    COALESCE(SUM(MAX(0, total_amount - COALESCE(returned_amount, 0))), 0) as total_spent
+             FROM orders
+             WHERE store_id = ? AND status NOT LIKE '%ملغ%'`,
+            [storeId]
+        );
+        const totalOrders = Number(ordersSummary && ordersSummary.total_orders) || 0;
+        const totalCartons = Number(ordersSummary && ordersSummary.total_cartons) || 0;
+        const totalSpent = Math.round(((Number(ordersSummary && ordersSummary.total_spent) || 0)) * 100) / 100;
+        const avgOrderValue = totalOrders > 0 ? Math.round((totalSpent / totalOrders) * 100) / 100 : 0;
+
+        const monthlySpend = await dbAllAsync(
+            `SELECT strftime('%Y-%m', created_at) as month,
+                    COUNT(*) as orders_count,
+                    ROUND(SUM(MAX(0, total_amount - COALESCE(returned_amount, 0))), 2) as total_amount
+             FROM orders
+             WHERE store_id = ? AND status NOT LIKE '%ملغ%'
+             GROUP BY month
+             ORDER BY month DESC
+             LIMIT 6`,
+            [storeId]
+        );
+
+        const topProducts = await dbAllAsync(
+            `SELECT oi.product_id,
+                    COALESCE(p.name, 'صنف #' || oi.product_id) as product_name,
+                    p.wholesale_price,
+                    p.stock_cartons,
+                    SUM(oi.quantity_cartons) as total_qty,
+                    ROUND(SUM(oi.subtotal), 2) as total_spent,
+                    COUNT(DISTINCT o.id) as times_ordered,
+                    MAX(o.created_at) as last_ordered_at
+             FROM order_items oi
+             JOIN orders o ON o.id = oi.order_id
+             LEFT JOIN products p ON p.id = oi.product_id
+             WHERE o.store_id = ? AND o.status NOT LIKE '%ملغ%'
+             GROUP BY oi.product_id
+             ORDER BY total_qty DESC, times_ordered DESC
+             LIMIT 10`,
+            [storeId]
+        );
+
+        const nowMs = Date.now();
+        const restockSuggestions = (topProducts || [])
+            .filter(p => Number(p.stock_cartons || 0) > 0)
+            .map(p => {
+                const lastMs = p.last_ordered_at ? Date.parse(String(p.last_ordered_at).replace(' ', 'T')) : nowMs;
+                const daysSince = Math.max(0, Math.floor((nowMs - (isNaN(lastMs) ? nowMs : lastMs)) / 86400000));
+                const avgQty = Math.max(1, Math.round(Number(p.total_qty || 1) / Math.max(1, Number(p.times_ordered || 1))));
+                const recommendedQty = Math.min(Math.max(0, parseInt(p.stock_cartons, 10) || 0), avgQty);
+                const reason = daysSince >= 7
+                    ? `مر ${daysSince} يوم منذ آخر طلب لهذا الصنف`
+                    : (Number(p.times_ordered || 0) >= 2 ? 'من أكثر أصنافك تكراراً للطلب' : 'صنف سابق متاح حالياً بالمخزن');
+                return {
+                    product_id: p.product_id,
+                    product_name: p.product_name,
+                    wholesale_price: Number(p.wholesale_price || 0),
+                    stock_cartons: Number(p.stock_cartons || 0),
+                    times_ordered: Number(p.times_ordered || 0),
+                    days_since_last_order: daysSince,
+                    recommended_qty: recommendedQty,
+                    reason
+                };
+            })
+            .sort((a, b) => (b.days_since_last_order - a.days_since_last_order) || (b.times_ordered - a.times_ordered))
+            .slice(0, 5);
+
+        return res.json({
+            success: true,
+            summary: {
+                total_orders: totalOrders,
+                total_cartons: totalCartons,
+                total_spent: totalSpent,
+                avg_order_value: avgOrderValue
+            },
+            monthly_spend: (monthlySpend || []).reverse(),
+            top_products: (topProducts || []).slice(0, 5),
+            restock_suggestions: restockSuggestions
+        });
+    } catch (err) {
+        console.error('[Customer Analytics Error]', err.message);
+        return res.status(500).json({ error: 'تعذر تحميل تقارير المشتريات حالياً' });
     }
 });
 

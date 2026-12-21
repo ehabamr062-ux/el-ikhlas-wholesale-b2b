@@ -400,7 +400,8 @@
             <h3 style="font-weight:900;">👤 حسابي ومحفظتي</h3>
             <button onclick="loadCustomerProfile()" style="padding:6px 14px; border:none; border-radius:10px; background:var(--brand); color:#fff; font-weight:800; cursor:pointer; font-size:0.82rem;">تحديث</button>
         </div>
-        <div id="profileBox"><div class="empty">سجّل دخولك بكود واتساب لعرض رصيد المحفظة والآجل والتارجت</div></div>
+        <div id="profileBox"><div class="empty">سجّل بيانات محلك لعرض حسابك وكشف الحساب</div></div>
+        <div id="analyticsBox" style="margin-top:12px;"></div>
         <div class="order-card" style="margin-top:14px;">
             <h4 style="font-weight:900; margin-bottom:8px;">💬 الشكاوى والمقترحات</h4>
             <div class="form-group" style="margin-top:6px;">
@@ -451,7 +452,7 @@
             </div>
             <div class="form-group">
                 <label>المنطقة / خط السير</label>
-                <select id="zoneSelect" class="form-control"></select>
+                <select id="zoneSelect" class="form-control" onchange="renderCartTotals()"></select>
             </div>
             <div class="form-group">
                 <label>العنوان التفصيلي</label>
@@ -478,6 +479,7 @@
                 <label>ملاحظات</label>
                 <input id="orderNotes" class="form-control" type="text" placeholder="مواعيد استلام أو ملاحظات إضافية">
             </div>
+            <div id="cartTotalsBox" style="margin-top:12px; padding:10px 12px; border-radius:12px; background:#f8fafc; border:1px solid #e2e8f0; font-size:0.84rem; line-height:1.8;"></div>
             <button id="submitOrderBtn" class="submit-btn" onclick="submitOrder()">تأكيد وإرسال الطلبية</button>
         </div>
     </div>
@@ -594,6 +596,7 @@
 
     <script>
         let allProducts = [];
+        let allZones = [];
         let allCategories = [];
         let activeCategory = 'all';
         let appliedCoupon = null;
@@ -752,6 +755,7 @@
                 allCategories = await catsRes.json();
                 allProducts = await prodsRes.json();
                 const zones = await zonesRes.json();
+                allZones = Array.isArray(zones) ? zones : [];
                 if (bestRes && bestRes.ok) bestSellers = await bestRes.json().catch(() => []);
                 if (offersRes && offersRes.ok) homeOffers = await offersRes.json().catch(() => []);
 
@@ -761,7 +765,10 @@
                 renderBestSellers();
                 renderProducts();
                 updateCartBar();
-                const zoneOptions = (zones || []).map(z => `<option value="${z.id}">${z.name}</option>`).join('') || '<option value="1">المنطقة الرئيسية</option>';
+                const zoneOptions = allZones.map(z => {
+                    const fee = Number(z.delivery_fee || 0);
+                    return `<option value="${z.id}">${z.name}${fee > 0 ? ` (توصيل ${fee} ج.م)` : ' (توصيل مجاني)'}</option>`;
+                }).join('') || '<option value="1">المنطقة الرئيسية</option>';
                 const zSel = document.getElementById('zoneSelect');
                 zSel.innerHTML = zoneOptions;
                 const regZSel = document.getElementById('regZoneSelect');
@@ -995,6 +1002,40 @@
             document.getElementById('cartTotal').textContent = `${total.toLocaleString('ar-EG')} ج.م`;
         }
 
+        function renderCartTotals() {
+            const box = document.getElementById('cartTotalsBox');
+            if (!box) return;
+            const items = Object.values(cart);
+            const subtotal = items.reduce((s, it) => s + it.quantity * it.price, 0);
+            const discount = appliedCoupon ? Math.min(subtotal, Number(appliedCoupon.discount || 0)) : 0;
+            const selZoneId = document.getElementById('zoneSelect') ? document.getElementById('zoneSelect').value : '';
+            const zone = (allZones || []).find(z => String(z.id) === String(selZoneId));
+            const rawFee = zone ? (Number(zone.delivery_fee) || 0) : 0;
+            const freeAmt = Number(storeSettings.freeDeliveryThreshold || 0);
+            const isFree = freeAmt > 0 && subtotal >= freeAmt;
+            const deliveryFee = isFree ? 0 : rawFee;
+            const minAmt = Number(storeSettings.minOrderAmount || 0);
+            const finalTotal = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
+
+            const minWarn = (minAmt > 0 && subtotal < minAmt)
+                ? `<div style="color:#dc2626; font-weight:800; font-size:0.78rem; margin-bottom:4px;">⚠️ الحد الأدنى للطلب ${minAmt.toLocaleString('ar-EG')} ج.م (باقي ${(minAmt - subtotal).toLocaleString('ar-EG')} ج.م)</div>`
+                : '';
+
+            box.innerHTML = `
+                ${minWarn}
+                <div style="display:flex; justify-content:space-between;"><span>إجمالي الأصناف</span><b>${subtotal.toLocaleString('ar-EG')} ج.م</b></div>
+                ${discount > 0 ? `<div style="display:flex; justify-content:space-between; color:#059669;"><span>خصم الكوبون (${appliedCoupon.code})</span><b>-${discount.toLocaleString('ar-EG')} ج.م</b></div>` : ''}
+                <div style="display:flex; justify-content:space-between; color:${deliveryFee === 0 ? '#0f766e' : '#334155'};">
+                    <span>رسوم التوصيل${zone ? ` (${zone.name})` : ''}</span>
+                    <b>${deliveryFee === 0 ? 'مجاني 🎉' : `${deliveryFee.toLocaleString('ar-EG')} ج.م`}</b>
+                </div>
+                <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; margin-top:4px; padding-top:4px; font-size:0.95rem; font-weight:900; color:#0f766e;">
+                    <span>الصافي المطلوب</span>
+                    <span>${finalTotal.toLocaleString('ar-EG')} ج.م</span>
+                </div>
+            `;
+        }
+
         function openCart() {
             clampCartToStock();
             const items = Object.values(cart);
@@ -1029,6 +1070,7 @@
                 </div>
             `;
             }).join('');
+            renderCartTotals();
             document.getElementById('cartModal').style.display = 'flex';
         }
 
@@ -1037,7 +1079,7 @@
         async function applyCoupon() {
             const code = document.getElementById('couponCode').value.trim();
             const msgEl = document.getElementById('couponMsg');
-            if (!code) { msgEl.style.color = '#ef4444'; msgEl.textContent = 'أدخل كود الكوبون أولاً'; return; }
+            if (!code) { appliedCoupon = null; renderCartTotals(); msgEl.style.color = '#ef4444'; msgEl.textContent = 'أدخل كود الكوبون أولاً'; return; }
             const orderAmount = Object.values(cart).reduce((s, it) => s + it.quantity * it.price, 0);
             try {
                 const res = await fetch('/api/coupons/validate', {
@@ -1056,26 +1098,55 @@
                     msgEl.textContent = '❌ ' + (data.message || 'كوبون غير صالح');
                 }
             } catch (e) {
+                appliedCoupon = null;
                 msgEl.style.color = '#ef4444';
                 msgEl.textContent = 'تعذر التحقق من الكوبون';
             }
+            renderCartTotals();
+        }
+
+        function useCouponCode(code) {
+            const input = document.getElementById('couponCode');
+            if (input) input.value = code;
+            try { navigator.clipboard.writeText(code); } catch (_) {}
+            showStoreToast(`تم نسخ الكوبون ${code} وتجهيزه في السلة!`, 'success');
         }
 
         async function loadOffers() {
             const box = document.getElementById('offersList');
             try {
-                const res = await fetch('/api/offers');
-                const offers = await res.json();
-                if (!offers || !offers.length) {
-                    box.innerHTML = '<div class="empty">لا توجد عروض نشطة حالياً، تابعنا باستمرار!</div>';
-                    return;
+                const [offRes, cpnRes] = await Promise.all([
+                    fetch('/api/offers'),
+                    fetch('/api/coupons').catch(() => null)
+                ]);
+                const offers = await offRes.json();
+                const coupons = (cpnRes && cpnRes.ok) ? await cpnRes.json().catch(() => []) : [];
+                let html = '';
+                if (Array.isArray(offers) && offers.length) {
+                    html += offers.map(o => `
+                        <div class="offer-card">
+                            <div style="font-weight:900; color:#92400e; margin-bottom:4px;">🔥 ${o.title || o.name || 'عرض خاص'}</div>
+                            <div style="font-size:0.84rem; color:#78350f;">${o.description || o.subtitle || ''}</div>
+                            ${o.discount_text ? `<div style="display:inline-block; margin-top:6px; padding:2px 8px; border-radius:6px; background:#f59e0b; color:#fff; font-size:0.74rem; font-weight:900;">${o.discount_text}</div>` : ''}
+                        </div>
+                    `).join('');
                 }
-                box.innerHTML = offers.map(o => `
-                    <div class="offer-card">
-                        <div style="font-weight:900; color:#92400e; margin-bottom:4px;">🔥 ${o.title || o.name || 'عرض خاص'}</div>
-                        <div style="font-size:0.84rem; color:#78350f;">${o.description || ''}</div>
-                    </div>
-                `).join('');
+                if (Array.isArray(coupons) && coupons.length) {
+                    html += `<h4 style="font-weight:900; margin:14px 0 8px;">🎟️ أكواد الخصم المتاحة</h4>`;
+                    html += coupons.map(c => {
+                        const valText = c.discount_type === 'percent'
+                            ? `خصم ${c.discount_amount}%`
+                            : `خصم ${Number(c.discount_amount || 0).toLocaleString('ar-EG')} ج.م`;
+                        return `<div class="order-card" style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-style:dashed; border-color:#0d9488;">
+                            <div>
+                                <div style="font-weight:900; color:#0f766e; font-size:0.95rem;">${c.code} • ${valText}</div>
+                                <div style="font-size:0.75rem; color:#64748b;">${c.description || ''} ${Number(c.min_order_amount || 0) > 0 ? `(الحد الأدنى: ${Number(c.min_order_amount).toLocaleString('ar-EG')} ج.م)` : ''}</div>
+                            </div>
+                            <button type="button" onclick="useCouponCode('${String(c.code || '').replace(/'/g, '')}')" style="padding:6px 11px; border:none; border-radius:8px; background:#0f766e; color:#fff; font-size:0.76rem; font-weight:800; cursor:pointer; white-space:nowrap;">استخدام</button>
+                        </div>`;
+                    }).join('');
+                }
+                box.innerHTML = html || '<div class="empty">لا توجد عروض أو كوبونات نشطة حالياً، تابعنا باستمرار!</div>';
             } catch (e) {
                 box.innerHTML = '<div class="empty">تعذر تحميل العروض</div>';
             }
@@ -1588,6 +1659,98 @@
                 `;
             } catch (e) {
                 box.innerHTML = '<div class="empty">تعذر تحميل كشف الحساب</div>';
+            }
+            loadCustomerAnalytics();
+        }
+
+        function addSuggestedProductToCart(pid, recommendedQty) {
+            const prod = allProducts.find(p => p.id === pid);
+            if (!prod) { showStoreToast('الصنف غير متاح حالياً', 'error'); return; }
+            const maxAllowed = getMaxAllowedQty(prod);
+            if (maxAllowed <= 0) { showStoreToast(`عفواً، الصنف "${prod.name}" غير متوفر بالمخزون حالياً`, 'error'); return; }
+            const cur = cart[pid] ? cart[pid].quantity : 0;
+            const target = Math.min(maxAllowed, cur + Math.max(1, parseInt(recommendedQty, 10) || 1));
+            if (target === cur) { showStoreToast(`وصلت للحد الأقصى المسموح (${maxAllowed})`, 'error'); return; }
+            cart[pid] = { id: prod.id, name: prod.name, price: Number(prod.wholesale_price || 0), quantity: target };
+            localStorage.setItem('ikhlas_saved_cart', JSON.stringify(cart));
+            renderProducts();
+            updateCartBar();
+            showStoreToast(`تم إضافة "${prod.name}" للسلة (${target} كرتونة)`, 'success');
+        }
+
+        async function loadCustomerAnalytics() {
+            const box = document.getElementById('analyticsBox');
+            if (!box) return;
+            if (!getCustomerToken()) { box.innerHTML = ''; return; }
+            try {
+                const res = await fetch('/api/customer/analytics', { headers: getCustomerAuthHeaders() });
+                if (!res.ok) { box.innerHTML = ''; return; }
+                const data = await res.json();
+                const s = data.summary || {};
+                const monthly = Array.isArray(data.monthly_spend) ? data.monthly_spend : [];
+                const top = Array.isArray(data.top_products) ? data.top_products : [];
+                const restock = Array.isArray(data.restock_suggestions) ? data.restock_suggestions : [];
+                if (!s.total_orders) { box.innerHTML = ''; return; }
+
+                const maxMonth = Math.max(1, ...monthly.map(m => Number(m.total_amount || 0)));
+                const chartHtml = monthly.length ? `
+                    <div style="margin-top:12px;">
+                        <div style="font-size:0.8rem; font-weight:800; color:#334155; margin-bottom:6px;">📈 إنفاقك الشهري</div>
+                        <div style="display:flex; align-items:flex-end; gap:6px; height:86px; padding:8px 6px 4px; background:#f8fafc; border-radius:10px; border:1px solid #e2e8f0;">
+                            ${monthly.map(m => {
+                                const val = Number(m.total_amount || 0);
+                                const h = Math.max(8, Math.round((val / maxMonth) * 60));
+                                return `<div style="flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:3px;">
+                                    <div title="${val.toLocaleString('ar-EG')} ج.م" style="width:100%; max-width:34px; height:${h}px; background:linear-gradient(180deg,#14b8a6,#0f766e); border-radius:6px 6px 0 0;"></div>
+                                    <div style="font-size:0.62rem; color:#64748b; font-weight:700;">${String(m.month || '').slice(5)}</div>
+                                </div>`;
+                            }).join('')}
+                        </div>
+                    </div>` : '';
+
+                const topHtml = top.length ? `
+                    <div style="margin-top:12px;">
+                        <div style="font-size:0.8rem; font-weight:800; color:#334155; margin-bottom:5px;">🏆 أكثر الأصناف طلباً لمحلك</div>
+                        ${top.map(p => `<div style="display:flex; justify-content:space-between; font-size:0.78rem; padding:4px 0; border-bottom:1px dashed #e2e8f0;">
+                            <span><b>${p.product_name}</b> (${p.total_qty} كرتونة)</span>
+                            <span style="color:#0f766e; font-weight:800;">${Number(p.total_spent || 0).toLocaleString('ar-EG')} ج.م</span>
+                        </div>`).join('')}
+                    </div>` : '';
+
+                const restockHtml = restock.length ? `
+                    <div class="order-card" style="margin-top:10px; background:linear-gradient(135deg,#f0fdfa,#ecfeff); border-color:#99f6e4;">
+                        <h4 style="font-weight:900; margin-bottom:8px; color:#0f766e;">🤖 مساعد النواقص المقترحة</h4>
+                        ${restock.map(r => `
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed #99f6e4;">
+                                <div>
+                                    <div style="font-weight:800; font-size:0.84rem;">${r.product_name}</div>
+                                    <div style="font-size:0.72rem; color:#0e7490;">${r.reason} • مقترح: ${r.recommended_qty} كرتونة</div>
+                                </div>
+                                <button type="button" onclick="addSuggestedProductToCart(${r.product_id}, ${r.recommended_qty})" style="padding:6px 10px; border:none; border-radius:8px; background:#0f766e; color:#fff; font-size:0.74rem; font-weight:800; cursor:pointer; white-space:nowrap;">+ أضف</button>
+                            </div>
+                        `).join('')}
+                    </div>` : '';
+
+                box.innerHTML = `
+                    <div class="order-card">
+                        <h4 style="font-weight:900; margin-bottom:8px;">📊 تقرير مشترياتك</h4>
+                        <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:8px; text-align:center;">
+                            <div style="background:#f8fafc; padding:8px; border-radius:9px;">
+                                <div style="font-size:0.7rem; color:#64748b;">إجمالي الكراتين</div>
+                                <div style="font-weight:900; color:#0f172a;">${Number(s.total_cartons || 0).toLocaleString('ar-EG')}</div>
+                            </div>
+                            <div style="background:#f0fdfa; padding:8px; border-radius:9px;">
+                                <div style="font-size:0.7rem; color:#0f766e;">متوسط الفاتورة</div>
+                                <div style="font-weight:900; color:#0f766e;">${Number(s.avg_order_value || 0).toLocaleString('ar-EG')} ج.م</div>
+                            </div>
+                        </div>
+                        ${chartHtml}
+                        ${topHtml}
+                    </div>
+                    ${restockHtml}
+                `;
+            } catch (_) {
+                box.innerHTML = '';
             }
         }
 
