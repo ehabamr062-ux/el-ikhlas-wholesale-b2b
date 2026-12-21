@@ -2259,7 +2259,7 @@
                 <input type="hidden" id="editProdId" value="">
                 <div class="form-group">
                     <label class="form-label">اسم المنتج وسعته:</label>
-                    <input type="text" id="newProdName" class="form-input" placeholder="مثال: مكرونة حواء 400 جم (كرتونة 20 كيس)">
+                    <input type="text" id="newProdName" class="form-input" placeholder="مثال: مكرونة حواء 400 جم (كرتونة 20 كيس)"></div><div class="form-group"><label class="form-label">الباركود:</label><input type="text" id="newProdBarcode" class="form-input" placeholder="622xxxxxxxxxx" inputmode="numeric">
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div class="form-group">
@@ -2668,7 +2668,12 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">ملاحظات إضافية:</label>
-                    <input type="text" id="newEmpNotes" class="form-input" placeholder="خط السير المعتاد، مواعيد العمل...">
+                    <input type="text" id="newEmpNotes" class="form-input" placeholder="خط السير المعتاد، مواعيد العمل..."></div>
+                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+                  <div class="form-group"><label class="form-label">اسم مستخدم الدخول:</label><input id="newEmpUsername" class="form-input" placeholder="اختياري"></div>
+                  <div class="form-group"><label class="form-label">كلمة السر:</label><input id="newEmpPassword" type="password" class="form-input" placeholder="6 أحرف+"></div>
+                  <div class="form-group"><label class="form-label">دور الصلاحية:</label><select id="newEmpAuthRole" class="form-input"><option value="">بدون حساب</option><option value="warehouse">أمين مخزن</option><option value="accountant">محاسب</option><option value="driver">سائق</option><option value="admin">مدير</option></select></div>
+                </div><div class="form-group" style="display:none">
                 </div>
                 <button class="btn-action" onclick="saveNewEmployee()" style="width:100%; justify-content:center; margin-top:10px; padding:12px;">
                     <i class="fa-solid fa-check"></i> حفظ بيانات الموظف
@@ -5010,6 +5015,7 @@ ${itemsText}
             const pieces_per_carton = parseInt(document.getElementById('newProdPackSize').value, 10) || 1;
             const stock_cartons = parseInt(document.getElementById('newProdStock').value, 10) || 0;
             const image_url = document.getElementById('newProdImageUrl').value.trim();
+            const barcode = document.getElementById('newProdBarcode').value.trim();
             const units = [];
             document.querySelectorAll('#subUnitsContainer .sub-unit-row').forEach(r => {
                 const uName = r.querySelector('.su-name').value.trim();
@@ -5031,7 +5037,7 @@ ${itemsText}
                     headers: getAdminAuthHeaders(),
                     body: JSON.stringify({
                         name, category_id, unit_description, wholesale_price, cost_price,
-                        retail_suggested_price, pieces_per_carton, stock_cartons, image_url,
+                        retail_suggested_price, pieces_per_carton, stock_cartons, image_url, barcode,
                         units_json: units
                     })
                 });
@@ -5973,7 +5979,7 @@ ${itemsText}
                 const res = await fetch(`${API_BASE}/api/admin/employees`, {
                     method: 'POST',
                     headers: getAdminAuthHeaders(),
-                    body: JSON.stringify({ name, role, branch_or_vehicle, phone, status, notes })
+                    body: JSON.stringify({ name, role, branch_or_vehicle, phone, status, notes, username:document.getElementById('newEmpUsername').value.trim(), password:document.getElementById('newEmpPassword').value, auth_role:document.getElementById('newEmpAuthRole').value })
                 });
                 const data = await res.json();
                 if (data.success) {
@@ -7146,8 +7152,13 @@ ${itemsText}
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username, password })
                 });
-                const data = await res.json();
-                if (res.ok && data.success && data.token) {
+                let data = await res.json();
+                if (!(res.ok && data.success && data.token)) {
+                    const er = await fetch(`${API_BASE}/api/employee/login`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+                    const ed = await er.json();
+                    if (er.ok && ed.success && ed.token) data = ed;
+                }
+                if (data.success && data.token) {
                     localStorage.setItem('ikhlas_admin_token', data.token);
                     document.getElementById('adminLoginPassword').value = '';
                     errDiv.style.display = 'none';
@@ -7350,5 +7361,159 @@ ${itemsText}
             }, 6000);
         });
     </script>
+<script>
+// ===== أدوار الموظفين + جرد باركود + استيراد CSV + ديون متأخرة =====
+(function(){
+  const roleNames={admin:'مدير',warehouse:'أمين مخزن',accountant:'محاسب',driver:'سائق'};
+  window.__auditItems={};
+  function el(html){const d=document.createElement('div');d.innerHTML=html;return d.firstElementChild;}
+  function inject(){
+    const inv=document.getElementById('viewInventory');
+    if(inv&&!document.getElementById('barcodeAuditPanel')){
+      inv.appendChild(el(`<div id="barcodeAuditPanel" class="inventory-info-card" style="margin-top:20px"><div style="width:100%">
+        <div class="inv-text-title">📷 جرد سريع بالباركود (موبايل)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <input id="auditBarcode" class="form-input" style="flex:2;min-width:160px" placeholder="امسح أو اكتب الباركود" inputmode="numeric">
+          <input id="auditActual" class="form-input" style="flex:1;min-width:110px" type="number" min="0" placeholder="الكمية الفعلية">
+          <button class="btn-action" onclick="addBarcodeAuditItem()">إضافة للجرد</button>
+          <button class="btn-secondary" onclick="scanBarcodeCamera()">فتح الكاميرا</button>
+        </div>
+        <video id="auditVideo" playsinline style="display:none;width:100%;max-height:320px;border-radius:12px;background:#000"></video>
+        <div id="auditItemsList" style="margin:10px 0;color:#475569">لسه مفيش أصناف مجرودة.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-secondary" onclick="submitBarcodeAudit(false)">حفظ مسودة وتقرير فروقات</button>
+          <button class="btn-action" onclick="submitBarcodeAudit(true)">اعتماد الجرد وتعديل المخزون</button>
+        </div><div id="auditResult" style="margin-top:10px;font-weight:800"></div>
+      </div></div>`));
+    }
+    const prod=document.getElementById('viewProducts');
+    if(prod&&!document.getElementById('csvImportPanel')){
+      prod.appendChild(el(`<div id="csvImportPanel" class="inventory-info-card" style="margin-top:20px"><div style="width:100%">
+        <div class="inv-text-title">📥 استيراد منتجات حقيقية من CSV</div>
+        <p style="color:#64748b">نزّل القالب، املأه من Excel واحفظه CSV، ثم ارفعه للمعاينة قبل الحفظ. التحديث بالباركود أو الاسم بدل التكرار.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-secondary" onclick="downloadImportTemplate()">تنزيل القالب</button>
+          <input id="csvFile" type="file" accept=".csv,text/csv" class="form-input" style="max-width:320px">
+          <button class="btn-secondary" onclick="previewCsvImport()">معاينة</button>
+          <button class="btn-action" onclick="confirmCsvImport()">تأكيد الاستيراد</button>
+        </div><div id="csvPreview" style="margin-top:10px;overflow:auto"></div>
+      </div></div>`));
+    }
+    const emp=document.getElementById('viewEmployees');
+    if(emp&&!document.getElementById('overduePanel')){
+      emp.appendChild(el(`<div id="overduePanel" class="inventory-info-card" style="margin-top:20px"><div style="width:100%">
+        <div class="inv-text-title">⚠️ تنبيهات الديون المتأخرة</div>
+        <div style="display:flex;gap:8px;margin:10px 0"><button class="btn-action" onclick="checkOverdueNow()">فحص الآن</button>
+        <button class="btn-secondary" onclick="loadOverdueAlerts()">عرض التنبيهات</button></div>
+        <div id="overdueList" style="color:#475569">اضغط عرض التنبيهات.</div>
+      </div></div>`));
+    }
+  }
+  document.addEventListener('DOMContentLoaded',inject); setTimeout(inject,500);
+  window.renderAuditItems=function(){
+    const box=document.getElementById('auditItemsList'); if(!box)return;
+    const items=Object.values(window.__auditItems);
+    box.innerHTML=items.length?items.map(x=>`<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px dashed #e2e8f0"><span><b>${escapeHtml(x.name)}</b> <small>${escapeHtml(x.barcode||'')}</small></span><span>نظامي ${x.system_cartons} ← فعلي <b>${x.actual_cartons}</b> (فرق ${x.actual_cartons-x.system_cartons})</span></div>`).join(''):'لسه مفيش أصناف مجرودة.';
+  };
+  window.addBarcodeAuditItem=async function(codeOverride){
+    const code=(codeOverride||document.getElementById('auditBarcode').value).trim();
+    const actual=parseInt(document.getElementById('auditActual').value,10);
+    if(!code||isNaN(actual)||actual<0){alert('اكتب الباركود والكمية الفعلية');return;}
+    const res=await fetch(`${API_BASE}/api/admin/products/by-barcode/${encodeURIComponent(code)}`,{headers:getAdminAuthHeaders()});
+    const data=await res.json();
+    if(!res.ok){alert(data.error||'المنتج غير موجود');return;}
+    const p=data.product;
+    window.__auditItems[p.id]={product_id:p.id,name:p.name,barcode:p.barcode,system_cartons:p.stock_cartons||0,actual_cartons:actual};
+    document.getElementById('auditBarcode').value='';document.getElementById('auditActual').value='';
+    renderAuditItems();
+  };
+  window.scanBarcodeCamera=async function(){
+    const video=document.getElementById('auditVideo');
+    if(!('BarcodeDetector' in window)||!navigator.mediaDevices){alert('كاميرا الباركود غير مدعومة في هذا المتصفح، اكتب الباركود يدويًا');return;}
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+      video.srcObject=stream;video.style.display='block';await video.play();
+      const detector=new BarcodeDetector();
+      const tick=async()=>{
+        if(!video.srcObject)return;
+        const codes=await detector.detect(video).catch(()=>[]);
+        if(codes&&codes[0]&&codes[0].rawValue){
+          document.getElementById('auditBarcode').value=codes[0].rawValue;
+          stream.getTracks().forEach(t=>t.stop());video.srcObject=null;video.style.display='none';
+          document.getElementById('auditActual').focus();return;
+        }
+        requestAnimationFrame(tick);
+      };tick();
+    }catch(e){alert('تعذر فتح الكاميرا، اكتب الباركود يدويًا');}
+  };
+  window.submitBarcodeAudit=async function(approve){
+    const items=Object.values(window.__auditItems).map(x=>({product_id:x.product_id,barcode:x.barcode,actual_cartons:x.actual_cartons}));
+    if(!items.length){alert('أضف صنفًا واحدًا على الأقل');return;}
+    if(approve&&!confirm('اعتماد الجرد هيعدل المخزون الفعلي ويسجل حركة. متأكد؟'))return;
+    const res=await fetch(`${API_BASE}/api/admin/inventory-audits`,{method:'POST',headers:getAdminAuthHeaders(),body:JSON.stringify({items,approve,notes:'جرد باركود من لوحة التحكم'})});
+    const data=await res.json();
+    document.getElementById('auditResult').textContent=data.message||data.error||'';
+    if(data.success&&approve){window.__auditItems={};renderAuditItems();if(typeof loadAudits==='function')loadAudits();if(typeof loadData==='function')loadData();}
+  };
+  async function csvText(){const f=document.getElementById('csvFile').files[0];if(!f){alert('اختر ملف CSV');return '';}return await f.text();}
+  window.downloadImportTemplate=async function(){
+    const res=await fetch(`${API_BASE}/api/admin/products/import-template`,{headers:getAdminAuthHeaders()});
+    const blob=await res.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ikhlas-products-template.csv';a.click();
+  };
+  async function doImport(previewOnly){
+    const csv=await csvText();if(!csv)return;
+    const res=await fetch(`${API_BASE}/api/admin/products/import`,{method:'POST',headers:getAdminAuthHeaders(),body:JSON.stringify({csv,previewOnly})});
+    const data=await res.json();const box=document.getElementById('csvPreview');
+    const rows=(data.rows||[]).slice(0,50).map(r=>`<tr><td>${r.line}</td><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.barcode||'')}</td><td>${r.wholesale_price}</td><td>${r.stock_cartons}</td><td>${r.action==='update'?'تحديث':'جديد'}</td></tr>`).join('');
+    box.innerHTML=`<div style="font-weight:900;color:${data.errors&&data.errors.length?'#b91c1c':'#0f766e'}">${escapeHtml(data.message||data.error||'')}</div>`
+      +(data.errors&&data.errors.length?`<div style="color:#b91c1c">${data.errors.map(escapeHtml).join('<br>')}</div>`:'')
+      +(rows?`<table class="erp-table"><thead><tr><th>سطر</th><th>المنتج</th><th>باركود</th><th>جملة</th><th>مخزون</th><th>إجراء</th></tr></thead><tbody>${rows}</tbody></table>`:'');
+    if(data.success&&!previewOnly&&typeof loadData==='function')loadData();
+  }
+  window.previewCsvImport=()=>doImport(true);
+  window.confirmCsvImport=()=>{if(confirm('تأكيد استيراد المنتجات وتحديث الموجود بالباركود/الاسم؟'))doImport(false);};
+  window.loadOverdueAlerts=async function(){
+    const res=await fetch(`${API_BASE}/api/admin/overdue-debt-alerts`,{headers:getAdminAuthHeaders()});
+    const data=await res.json();const box=document.getElementById('overdueList');
+    if(!res.ok){box.textContent=data.error||'تعذر التحميل';return;}
+    box.innerHTML=data.alerts.length?data.alerts.map(a=>`<div style="padding:7px 0;border-bottom:1px dashed #e2e8f0"><b>${escapeHtml(a.store_name)}</b> — ${Number(a.debt_amount).toLocaleString('ar-EG')} ج.م، موعد السداد ${escapeHtml(a.credit_due_date||'')}، تنبيه ${escapeHtml(a.alert_date)}</div>`).join(''):'لا توجد تنبيهات ديون متأخرة.';
+  };
+  window.checkOverdueNow=async function(){
+    const res=await fetch(`${API_BASE}/api/admin/overdue-debt-alerts/check`,{method:'POST',headers:getAdminAuthHeaders(),body:'{}'});
+    const data=await res.json();alert(data.message||data.error||'تم الفحص');loadOverdueAlerts();
+  };
+  window.toggleEmployeeActive=async function(id,active){
+    const res=await fetch(`${API_BASE}/api/admin/employees/${id}`,{method:'PUT',headers:getAdminAuthHeaders(),body:JSON.stringify({is_active:!active})});
+    const data=await res.json();alert(data.message||data.error||'');loadEmployees();
+  };
+  window.changeEmployeeRole=async function(id,current){
+    const role=prompt('الدور الجديد: admin / warehouse / accountant / driver',current||'warehouse');
+    if(!role)return;
+    const res=await fetch(`${API_BASE}/api/admin/employees/${id}`,{method:'PUT',headers:getAdminAuthHeaders(),body:JSON.stringify({auth_role:role.trim()})});
+    const data=await res.json();alert(data.message||data.error||'');loadEmployees();
+  };
+  // إظهار الدور وأزرار الإدارة في جدول الموظفين بعد كل تحميل
+  const origLoad=window.loadEmployees;
+  if(typeof origLoad==='function'){
+    window.loadEmployees=async function(){
+      await origLoad();
+      try{
+        const res=await fetch(`${API_BASE}/api/admin/employees`,{headers:getAdminAuthHeaders()});
+        const list=await res.json();const tbody=document.getElementById('employeesTableBody');
+        if(!tbody||!Array.isArray(list))return;
+        tbody.innerHTML=list.map(e=>`<tr><td><strong>${escapeHtml(e.name)}</strong><br><small>${escapeHtml(e.role||'')} ${e.username?'• '+escapeHtml(e.username):''}</small></td>
+        <td>${escapeHtml(e.branch_or_vehicle||'-')}</td><td>${escapeHtml(e.phone||'-')}</td>
+        <td><span class="badge-status ${Number(e.is_active??1)?'done':'cancelled'}">${Number(e.is_active??1)?'نشط':'معطل'}</span><br><small>${escapeHtml(roleNames[e.auth_role]||'بدون حساب')}</small></td>
+        <td><small>${escapeHtml(e.notes||'-')}</small></td>
+        <td style="white-space:nowrap"><button onclick="changeEmployeeRole(${e.id},'${escapeHtml(e.auth_role||'')}')" style="padding:4px 8px;border:none;border-radius:6px;background:#eff6ff;color:#1d4ed8;cursor:pointer">الدور</button>
+        <button onclick="toggleEmployeeActive(${e.id},${Number(e.is_active??1)})" style="padding:4px 8px;border:none;border-radius:6px;background:#fef3c7;color:#92400e;cursor:pointer">${Number(e.is_active??1)?'تعطيل':'تفعيل'}</button>
+        <button onclick="deleteEmployee(${e.id})" style="padding:4px 8px;background:#fee2e2;color:#b91c1c;border:none;border-radius:6px;cursor:pointer"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')
+        ||'<tr><td colspan="6" style="text-align:center">لا يوجد موظفون</td></tr>';
+      }catch(_){}
+    };
+  }
+})();
+</script>
 </body>
+
 </html>

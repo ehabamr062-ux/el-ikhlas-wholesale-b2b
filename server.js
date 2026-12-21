@@ -431,7 +431,13 @@ function initDatabase() {
             "ALTER TABLE orders ADD COLUMN scheduled_date TEXT",
             "ALTER TABLE orders ADD COLUMN loyalty_points_redeemed INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN loyalty_discount REAL DEFAULT 0",
-            "ALTER TABLE orders ADD COLUMN loyalty_points_earned INTEGER DEFAULT 0"
+            "ALTER TABLE orders ADD COLUMN loyalty_points_earned INTEGER DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ''",
+            "ALTER TABLE employees ADD COLUMN username TEXT",
+            "ALTER TABLE employees ADD COLUMN password_hash TEXT DEFAULT ''",
+            "ALTER TABLE employees ADD COLUMN auth_role TEXT DEFAULT ''",
+            "ALTER TABLE employees ADD COLUMN is_active INTEGER DEFAULT 1",
+            "ALTER TABLE whatsapp_notifications ADD COLUMN dedupe_key TEXT"
         ];
 
         db.serialize(() => {
@@ -497,6 +503,33 @@ function initDatabase() {
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )`);
             db.run("CREATE INDEX IF NOT EXISTS idx_driver_locations_order ON driver_locations(order_id, updated_at)");
+            db.run(`CREATE TABLE IF NOT EXISTS employees (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,role TEXT NOT NULL,branch_or_vehicle TEXT,phone TEXT,status TEXT DEFAULT 'نشط',notes TEXT,username TEXT,password_hash TEXT DEFAULT '',auth_role TEXT DEFAULT '',is_active INTEGER DEFAULT 1,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`);
+            db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_username ON employees(username) WHERE username IS NOT NULL AND username <> ''");
+            db.run("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)");
+            db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsapp_dedupe ON whatsapp_notifications(dedupe_key) WHERE dedupe_key IS NOT NULL");
+            db.run(`CREATE TABLE IF NOT EXISTS stock_movements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                movement_type TEXT NOT NULL,
+                quantity_change INTEGER NOT NULL,
+                stock_before INTEGER,
+                stock_after INTEGER,
+                reference_type TEXT DEFAULT '',
+                reference_id INTEGER,
+                actor_name TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )`);
+            db.run(`CREATE TABLE IF NOT EXISTS overdue_debt_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id INTEGER NOT NULL REFERENCES stores(id),
+                alert_date TEXT NOT NULL,
+                debt_amount REAL NOT NULL,
+                credit_due_date TEXT,
+                status TEXT DEFAULT 'open',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(store_id, alert_date)
+            )`);
 
             // Create order_returns table if not exists
             db.run(`CREATE TABLE IF NOT EXISTS order_returns (
@@ -860,36 +893,38 @@ function checkCouponRateLimit(req, res, next) {
     next();
 }
 
-// 5. وسيط التحقق الأمني من صلاحيات المدير (HMAC-SHA256 Signed Token)
-function requireAdminAuth(req, res, next) {
+// 5. صلاحيات الأدوار: الأدمن الكل، وموظفون بأدوار warehouse/accountant/driver/admin
+const EMPLOYEE_ROLES = ['admin','warehouse','driver','accountant'];
+function authPayload(req) {
     const token = extractBearerToken(req);
-    if (!token) {
-        return res.status(401).json({ success: false, error: 'غير مصرح: يرجى تسجيل الدخول كمدير للنظام' });
-    }
-
-    const payload = verifySignedToken(token);
-    if (payload && payload.role === 'admin') {
-        req.admin = payload;
-        return next();
-    }
-
-    return res.status(403).json({ success: false, error: 'جلسة المدير غير صالحة أو منتهية، يرجى الدخول مجدداً' });
+    return token ? verifySignedToken(token) : null;
 }
-
-// 6. وسيط التحقق الأمني لشاشة السائق (يسمح للسائق أو المدير)
-function requireDriverAuth(req, res, next) {
-    const token = extractBearerToken(req);
-    if (!token) {
-        return res.status(401).json({ success: false, error: 'غير مصرح: يرجى تسجيل دخول السائق أولاً' });
-    }
-
-    const payload = verifySignedToken(token);
-    if (payload && (payload.role === 'driver' || payload.role === 'admin')) {
-        req.driver = payload;
-        return next();
-    }
-
-    return res.status(403).json({ success: false, error: 'جلسة السائق غير صالحة أو منتهية، يرجى تسجيل الدخول مجدداً' });
+function payloadRole(payload) {
+    if (!payload) return '';
+    if (payload.role === 'admin') return 'admin';
+    if (payload.role === 'employee') return payload.authRole || '';
+    if (payload.role === 'driver') return 'driver';
+    return '';
+}
+function requireRoles(...roles) {
+    return (req, res, next) => {
+        const payload = authPayload(req);
+        if (!payload) return res.status(401).json({ success:false, error:'غير مصرح: يرجى تسجيل الدخول أولاً' });
+        const role = payloadRole(payload);
+        if (role === 'admin' || roles.includes(role)) {
+            req.admin = payload; req.authRole = role; req.actorName = payload.name || payload.sub || role;
+            return next();
+        }
+        return res.status(403).json({ success:false, error:'صلاحيتك لا تسمح بهذه العملية' });
+    };
+}
+function requireAdminAuth(req,res,next){ return requireRoles('admin')(req,res,next); }
+function requireDriverAuth(req,res,next){
+    const payload=authPayload(req);
+    if(!payload) return res.status(401).json({success:false,error:'غير مصرح: يرجى تسجيل دخول السائق أولاً'});
+    const role=payloadRole(payload);
+    if(role==='driver'||role==='admin'){ req.driver=payload; req.authRole=role; req.actorName=payload.name||payload.sub||role; return next(); }
+    return res.status(403).json({success:false,error:'جلسة السائق غير صالحة أو صلاحيتك لا تسمح'});
 }
 
 // ================= API ENDPOINTS =================
@@ -921,6 +956,29 @@ app.post('/api/admin/verify', (req, res) => {
 });
 
 // 0.1.2 Driver Authentication (دخول السائق برمز PIN + رقم الهاتف اختياري)
+app.post('/api/employee/login', checkLoginRateLimit, async (req,res)=>{
+    const username=sanitizeText(String((req.body&&req.body.username)||''),60).toLowerCase();
+    const password=String((req.body&&req.body.password)||'');
+    if(!username||!password) return res.status(400).json({success:false,error:'اسم المستخدم وكلمة المرور مطلوبان'});
+    try{
+        const emp=await dbGetAsync("SELECT * FROM employees WHERE lower(username)=? AND COALESCE(is_active,1)=1",[username]);
+        if(!emp||!emp.password_hash||!verifyCustomerPin(password,emp.password_hash)||!EMPLOYEE_ROLES.includes(emp.auth_role)){
+            recordLoginFailure(req.clientIp);
+            return res.status(401).json({success:false,error:'بيانات دخول الموظف غير صحيحة أو الحساب معطل'});
+        }
+        clearLoginFailures(req.clientIp);
+        const token=createSignedToken({sub:emp.username,employeeId:emp.id,role:'employee',authRole:emp.auth_role,name:emp.name},ADMIN_TOKEN_TTL_MS);
+        res.json({success:true,token,employee:{id:emp.id,name:emp.name,username:emp.username,role:emp.auth_role},message:'تم تسجيل دخول الموظف بنجاح'});
+    }catch(e){ res.status(500).json({success:false,error:'تعذر تسجيل الدخول حالياً'}); }
+});
+app.post('/api/employee/verify',(req,res)=>{
+    const payload=verifySignedToken((req.body&&req.body.token)||extractBearerToken(req));
+    const role=payloadRole(payload);
+    if(payload&&(payload.role==='admin'||payload.role==='employee')&&EMPLOYEE_ROLES.includes(role))
+        return res.json({valid:true,employee:{name:payload.name||'',username:payload.sub||'',role}});
+    return res.status(401).json({valid:false});
+});
+
 app.post('/api/driver/login', checkLoginRateLimit, (req, res) => {
     const { phone, pin } = req.body || {};
     const cleanPin = String(pin || '').trim();
@@ -1520,9 +1578,8 @@ app.get('/api/products/best-sellers', (req, res) => {
 });
 
 // 5. Add New Product (محمي بصلاحيات الإدارة)
-app.post('/api/products', requireAdminAuth, (req, res) => {
-    const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
-    
+app.post('/api/products', requireRoles('warehouse'), (req, res) => {
+    const { category_id, name, brand, barcode, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
     if (!name || wholesale_price === undefined || isNaN(parseFloat(wholesale_price))) {
         return res.status(400).json({ error: "اسم الصنف وسعر الجملة مطلوبان" });
     }
@@ -1534,13 +1591,14 @@ app.post('/api/products', requireAdminAuth, (req, res) => {
     const cleanUnitsJson = typeof units_json === 'string' ? units_json : JSON.stringify(Array.isArray(units_json) ? units_json : []);
 
     const sql = `INSERT INTO products 
-        (category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+        (category_id, name, brand, barcode, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     
     db.run(sql, [
         parseInt(category_id, 10) || 1,
         cleanName,
         cleanBrand,
+        sanitizeText(String(barcode||''),64),
         cleanUnit,
         parseInt(pieces_per_carton, 10) || 1,
         parseFloat(wholesale_price),
@@ -1557,16 +1615,16 @@ app.post('/api/products', requireAdminAuth, (req, res) => {
 });
 
 // 6. Update Product Full Details (محمي بصلاحيات الإدارة)
-app.put('/api/products/:id', requireAdminAuth, (req, res) => {
+app.put('/api/products/:id', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
-    const { category_id, name, brand, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
-    
+    const { category_id, name, brand, barcode, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json } = req.body;
     const sql = `UPDATE products SET 
         category_id = COALESCE(?, category_id),
         name = COALESCE(?, name),
         brand = COALESCE(?, brand),
+        barcode = COALESCE(?, barcode),
         unit_description = COALESCE(?, unit_description),
         pieces_per_carton = COALESCE(?, pieces_per_carton),
         wholesale_price = COALESCE(?, wholesale_price),
@@ -1582,6 +1640,7 @@ app.put('/api/products/:id', requireAdminAuth, (req, res) => {
         category_id !== undefined ? parseInt(category_id, 10) : null,
         name !== undefined ? sanitizeText(name, 100) : null,
         brand !== undefined ? sanitizeText(brand, 50) : null,
+        barcode !== undefined ? sanitizeText(String(barcode||''),64) : null,
         unit_description !== undefined ? sanitizeText(unit_description, 50) : null,
         pieces_per_carton !== undefined ? parseInt(pieces_per_carton, 10) : null,
         wholesale_price !== undefined ? parseFloat(wholesale_price) : null,
@@ -1609,7 +1668,7 @@ app.delete('/api/products/:id', requireAdminAuth, (req, res) => {
 });
 
 // 7. Get Orders List (محمي بصلاحيات الإدارة ومزود بتفاصيل الكراتين والأصناف للفواتير)
-app.get('/api/orders', requireAdminAuth, (req, res) => {
+app.get('/api/orders', requireRoles('warehouse','accountant'), (req, res) => {
     const sql = `
         SELECT o.*, z.name as zone_name, s.store_name, s.phone as store_phone
         FROM orders o
@@ -2240,7 +2299,7 @@ function buildOrderTimeline(status) {
 }
 
 // 9. Update Order Status (محمي بصلاحيات الإدارة)
-app.put('/api/orders/:id/status', requireAdminAuth, (req, res) => {
+app.put('/api/orders/:id/status', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     const { status, note } = req.body || {};
     const cleanStatus = sanitizeText(status, 50);
@@ -2278,7 +2337,7 @@ app.delete('/api/orders/:id', requireAdminAuth, (req, res) => {
 });
 
 // 10. Dashboard Stats (محمي بصلاحيات الإدارة)
-app.get('/api/stats', requireAdminAuth, (req, res) => {
+app.get('/api/stats', requireRoles('accountant','warehouse'), (req, res) => {
     const stats = {
         totalProducts: 0,
         totalOrders: 0,
@@ -2736,7 +2795,7 @@ app.post('/api/customer/orders/:id/rating', requireCustomerAuth, async (req, res
 });
 
 // تنبيه قرب نفاد المخزون للإدارة
-app.get('/api/admin/low-stock', requireAdminAuth, (req, res) => {
+app.get('/api/admin/low-stock', requireRoles('warehouse','accountant'), (req, res) => {
     const threshold = Math.max(0, parseInt(req.query.threshold, 10) || 5);
     db.all(
         "SELECT id, name, brand, stock_cartons, wholesale_price FROM products WHERE stock_cartons <= ? ORDER BY stock_cartons ASC, name ASC",
@@ -2749,7 +2808,7 @@ app.get('/api/admin/low-stock', requireAdminAuth, (req, res) => {
 });
 
 // تقارير الإدارة: مبيعات وأرباح اليوم والشهر، الأكثر مبيعاً، أكثر منطقة، أعلى مديونية، متوسط التقييم
-app.get('/api/admin/reports/summary', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/reports/summary', requireRoles('accountant'), async (req, res) => {
     try {
         const notCancelled = "status NOT LIKE '%ملغ%'";
         // created_at محفوظ UTC؛ نحوّله لتوقيت القاهرة حتى طلبات بعد نص الليل تتحسب على يومها الصح
@@ -2915,7 +2974,7 @@ app.get('/api/customer/analytics', requireCustomerAuth, async (req, res) => {
 });
 
 // 14.2.1 سداد دفعة من المديونية والآجل (محمي بصلاحيات الإدارة)
-app.post('/api/admin/customers/:id/pay-debt', requireAdminAuth, (req, res) => {
+app.post('/api/admin/customers/:id/pay-debt', requireRoles('accountant'), (req, res) => {
     const customerId = parseInt(req.params.id, 10);
     const { amount, payment_method, receipt_number, notes } = req.body;
     const payAmt = parseFloat(amount);
@@ -2954,7 +3013,7 @@ app.post('/api/admin/customers/:id/pay-debt', requireAdminAuth, (req, res) => {
 });
 
 // 14.2.2 شحن محفظة التاجر أو صرف بونص كاش باك وتارجت كراتين (محمي بصلاحيات الإدارة)
-app.post('/api/admin/customers/:id/wallet-credit', requireAdminAuth, (req, res) => {
+app.post('/api/admin/customers/:id/wallet-credit', requireRoles('accountant'), (req, res) => {
     const customerId = parseInt(req.params.id, 10);
     const { amount, type, description } = req.body;
     const addAmt = parseFloat(amount);
@@ -3109,20 +3168,22 @@ app.delete('/api/admin/offers/:id', requireAdminAuth, (req, res) => {
 });
 
 // 14.7 تعديل الحد الائتماني وشحن محفظة تاجر من لوحة الإدارة (محمي)
-app.put('/api/admin/customers/:id/credit', requireAdminAuth, (req, res) => {
+app.put('/api/admin/customers/:id/credit', requireRoles('accountant'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
-    const { credit_limit, wallet_balance, target_cartons, credit_due_date } = req.body;
+    const { credit_limit, wallet_balance, target_cartons, credit_due_date, current_debt } = req.body;
     const hasDueDate = Object.prototype.hasOwnProperty.call(req.body || {}, 'credit_due_date');
     const sql = `UPDATE stores SET
         credit_limit = COALESCE(?, credit_limit),
+        current_debt = COALESCE(?, current_debt),
         wallet_balance = COALESCE(?, wallet_balance),
         monthly_target_cartons = COALESCE(?, monthly_target_cartons),
         credit_due_date = CASE WHEN ? = 1 THEN ? ELSE credit_due_date END
         WHERE id = ?`;
     db.run(sql, [
         credit_limit !== undefined ? parseFloat(credit_limit) : null,
+        current_debt !== undefined ? Math.max(0, parseFloat(current_debt) || 0) : null,
         wallet_balance !== undefined ? parseFloat(wallet_balance) : null,
         target_cartons !== undefined ? parseInt(target_cartons, 10) : null,
         hasDueDate ? 1 : 0,
@@ -3135,7 +3196,7 @@ app.put('/api/admin/customers/:id/credit', requireAdminAuth, (req, res) => {
 });
 
 // 14.8 جلب قائمة التجار والحسابات للوحة الإدارة (محمي)
-app.get('/api/admin/customers', requireAdminAuth, (req, res) => {
+app.get('/api/admin/customers', requireRoles('accountant','warehouse'), (req, res) => {
     db.all("SELECT s.*, z.name as zone_name FROM stores s LEFT JOIN zones z ON s.zone_id = z.id ORDER BY s.id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         const safeRows = (rows || []).map(r => {
@@ -3148,7 +3209,7 @@ app.get('/api/admin/customers', requireAdminAuth, (req, res) => {
 });
 
 // 15.1 جلب الشكاوى والاقتراحات وتذاكر الدعم للوحة الإدارة
-app.get('/api/admin/complaints', requireAdminAuth, (req, res) => {
+app.get('/api/admin/complaints', requireRoles('accountant','warehouse'), (req, res) => {
     db.all("SELECT * FROM complaints ORDER BY id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
@@ -3174,7 +3235,7 @@ app.post('/api/complaints', (req, res) => {
     );
 });
 
-app.put('/api/admin/complaints/:id/status', requireAdminAuth, (req, res) => {
+app.put('/api/admin/complaints/:id/status', requireRoles('accountant','warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     const { status } = req.body;
     const cleanStatus = sanitizeText(status, 50);
@@ -3189,7 +3250,7 @@ app.put('/api/admin/complaints/:id/status', requireAdminAuth, (req, res) => {
 // =========================================================================
 // 15.2 إدارة الأقسام الرئيسية والفرعية والعلامات التجارية
 // =========================================================================
-app.get('/api/admin/categories', requireAdminAuth, (req, res) => {
+app.get('/api/admin/categories', requireRoles('warehouse'), (req, res) => {
     const sql = `
         SELECT c.*, COUNT(p.id) as products_count 
         FROM categories c
@@ -3203,7 +3264,7 @@ app.get('/api/admin/categories', requireAdminAuth, (req, res) => {
     });
 });
 
-app.post('/api/admin/categories', requireAdminAuth, (req, res) => {
+app.post('/api/admin/categories', requireRoles('warehouse'), (req, res) => {
     const { name, icon } = req.body;
     const cleanName = sanitizeText(name, 100);
     if (!cleanName) return res.status(400).json({ error: "اسم القسم مطلوب" });
@@ -3214,7 +3275,7 @@ app.post('/api/admin/categories', requireAdminAuth, (req, res) => {
     });
 });
 
-app.put('/api/admin/categories/:id', requireAdminAuth, (req, res) => {
+app.put('/api/admin/categories/:id', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     const { name, icon } = req.body;
     if (isNaN(id) || !name) return res.status(400).json({ error: 'اسم القسم مطلوب' });
@@ -3224,7 +3285,7 @@ app.put('/api/admin/categories/:id', requireAdminAuth, (req, res) => {
     });
 });
 
-app.delete('/api/admin/categories/:id', requireAdminAuth, (req, res) => {
+app.delete('/api/admin/categories/:id', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
@@ -3235,7 +3296,7 @@ app.delete('/api/admin/categories/:id', requireAdminAuth, (req, res) => {
 });
 
 // الأقسام الفرعية
-app.get('/api/admin/subcategories', requireAdminAuth, (req, res) => {
+app.get('/api/admin/subcategories', requireRoles('warehouse'), (req, res) => {
     const sql = `
         SELECT sc.*, c.name as category_name
         FROM subcategories sc
@@ -3248,7 +3309,7 @@ app.get('/api/admin/subcategories', requireAdminAuth, (req, res) => {
     });
 });
 
-app.post('/api/admin/subcategories', requireAdminAuth, (req, res) => {
+app.post('/api/admin/subcategories', requireRoles('warehouse'), (req, res) => {
     const { category_id, name, description } = req.body;
     const cleanName = sanitizeText(name, 100);
     const catId = parseInt(category_id, 10) || 1;
@@ -3261,7 +3322,7 @@ app.post('/api/admin/subcategories', requireAdminAuth, (req, res) => {
     });
 });
 
-app.delete('/api/admin/subcategories/:id', requireAdminAuth, (req, res) => {
+app.delete('/api/admin/subcategories/:id', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
@@ -3272,14 +3333,14 @@ app.delete('/api/admin/subcategories/:id', requireAdminAuth, (req, res) => {
 });
 
 // العلامات التجارية والشركات المصنعة
-app.get('/api/admin/brands', requireAdminAuth, (req, res) => {
+app.get('/api/admin/brands', requireRoles('warehouse'), (req, res) => {
     db.all("SELECT * FROM brands WHERE is_active = 1 ORDER BY id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
 });
 
-app.post('/api/admin/brands', requireAdminAuth, (req, res) => {
+app.post('/api/admin/brands', requireRoles('warehouse'), (req, res) => {
     const { name, agent_name, phone, notes } = req.body;
     const cleanName = sanitizeText(name, 100);
     if (!cleanName) return res.status(400).json({ error: "اسم الشركة / العلامة التجارية مطلوب" });
@@ -3291,7 +3352,7 @@ app.post('/api/admin/brands', requireAdminAuth, (req, res) => {
     });
 });
 
-app.delete('/api/admin/brands/:id', requireAdminAuth, (req, res) => {
+app.delete('/api/admin/brands/:id', requireRoles('warehouse'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
 
@@ -3304,7 +3365,7 @@ app.delete('/api/admin/brands/:id', requireAdminAuth, (req, res) => {
 // =========================================================================
 // 15.3 تسجيل فواتير المشتريات من المصانع وزيادة المخزون الفوري
 // =========================================================================
-app.get('/api/admin/purchases', requireAdminAuth, (req, res) => {
+app.get('/api/admin/purchases', requireRoles('warehouse','accountant'), (req, res) => {
     const sql = `
         SELECT pur.*, p.name as product_name, p.unit_description
         FROM purchases pur
@@ -3317,7 +3378,7 @@ app.get('/api/admin/purchases', requireAdminAuth, (req, res) => {
     });
 });
 
-app.post('/api/admin/purchases', requireAdminAuth, (req, res) => {
+app.post('/api/admin/purchases', requireRoles('warehouse'), (req, res) => {
     const { supplier_name, product_id, cartons_quantity, cost_per_carton, payment_status, notes } = req.body;
     const cleanSupplier = sanitizeText(supplier_name, 100);
     const prodId = parseInt(product_id, 10);
@@ -3384,14 +3445,14 @@ app.delete('/api/admin/purchases/:id', requireAdminAuth, (req, res) => {
 // =========================================================================
 // 15.4 تسجيل وحساب المصاريف التشغيلية وخصمها من صافي الأرباح
 // =========================================================================
-app.get('/api/admin/expenses', requireAdminAuth, (req, res) => {
+app.get('/api/admin/expenses', requireRoles('accountant'), (req, res) => {
     db.all("SELECT * FROM expenses ORDER BY id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
 });
 
-app.post('/api/admin/expenses', requireAdminAuth, (req, res) => {
+app.post('/api/admin/expenses', requireRoles('accountant'), (req, res) => {
     const { title, category, amount, notes } = req.body;
     const cleanTitle = sanitizeText(title, 100);
     const cleanCategory = sanitizeText(category, 50) || 'تشغيلي';
@@ -3409,7 +3470,7 @@ app.post('/api/admin/expenses', requireAdminAuth, (req, res) => {
     });
 });
 
-app.put('/api/admin/expenses/:id', requireAdminAuth, (req, res) => {
+app.put('/api/admin/expenses/:id', requireRoles('accountant'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     const { title, category, amount, notes } = req.body;
     const amt = parseFloat(amount);
@@ -3426,14 +3487,14 @@ app.put('/api/admin/expenses/:id', requireAdminAuth, (req, res) => {
     );
 });
 
-app.get('/api/admin/expense-categories', requireAdminAuth, (req, res) => {
+app.get('/api/admin/expense-categories', requireRoles('accountant'), (req, res) => {
     db.all("SELECT * FROM expense_categories ORDER BY id ASC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
 });
 
-app.post('/api/admin/expense-categories', requireAdminAuth, (req, res) => {
+app.post('/api/admin/expense-categories', requireRoles('accountant'), (req, res) => {
     const name = sanitizeText(req.body.name, 80);
     if (!name) return res.status(400).json({ error: 'اسم الفئة مطلوب' });
     db.run("INSERT INTO expense_categories (name) VALUES (?)", [name], function(err) {
@@ -3442,7 +3503,7 @@ app.post('/api/admin/expense-categories', requireAdminAuth, (req, res) => {
     });
 });
 
-app.put('/api/admin/expense-categories/:id', requireAdminAuth, (req, res) => {
+app.put('/api/admin/expense-categories/:id', requireRoles('accountant'), (req, res) => {
     const id = parseInt(req.params.id, 10);
     const name = sanitizeText(req.body.name, 80);
     if (isNaN(id) || !name) return res.status(400).json({ error: 'بيانات الفئة غير صالحة' });
@@ -3472,82 +3533,76 @@ app.delete('/api/admin/expenses/:id', requireAdminAuth, (req, res) => {
 // =========================================================================
 // 15.5 محاضر الجرد الفعلي للمخزن ومطابقة الأرصدة
 // =========================================================================
-app.get('/api/admin/inventory-audits', requireAdminAuth, (req, res) => {
+app.get('/api/admin/inventory-audits', requireRoles('warehouse','accountant'), (req, res) => {
     db.all("SELECT * FROM inventory_audits ORDER BY id DESC", (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
 });
 
-app.post('/api/admin/inventory-audits', requireAdminAuth, (req, res) => {
-    const { auditor_name, notes, items } = req.body;
-    const cleanAuditor = sanitizeText(auditor_name, 100) || 'مدير المستودع';
-    const cleanNotes = sanitizeText(notes, 300);
-
-    // حساب الرصيد الدفتري الحالي لجميع المنتجات في المخزن
-    db.all("SELECT id, name, stock_cartons FROM products WHERE is_available = 1", (err, products) => {
-        if (err) return res.status(500).json({ error: err.message });
-
-        let totalSys = 0;
-        let totalAct = 0;
-        const auditItems = [];
-
-        (products || []).forEach(p => {
-            const sysQty = p.stock_cartons || 0;
-            totalSys += sysQty;
-            
-            // إذا ورد جرد فعلي محدد من الواجهة
-            let actQty = sysQty;
-            if (items && Array.isArray(items)) {
-                const found = items.find(it => it.product_id === p.id);
-                if (found && found.actual_cartons !== undefined) {
-                    actQty = parseInt(found.actual_cartons, 10) || sysQty;
+app.get('/api/admin/products/by-barcode/:barcode', requireRoles('warehouse','accountant'), async (req,res)=>{
+    const code=sanitizeText(decodeURIComponent(req.params.barcode||''),64);
+    const prod=await dbGetAsync("SELECT * FROM products WHERE barcode=? LIMIT 1",[code]).catch(()=>null);
+    if(!prod) return res.status(404).json({error:'لا يوجد منتج بهذا الباركود'});
+    res.json({success:true,product:prod});
+});
+app.post('/api/admin/inventory-audits', requireRoles('warehouse'), async (req,res)=>{
+    const {auditor_name,notes,items,approve}=req.body||{};
+    const cleanAuditor=sanitizeText(auditor_name,100)||req.actorName||'أمين المخزن';
+    const cleanNotes=sanitizeText(notes,300);
+    try{
+        const products=await dbAllAsync("SELECT id,name,barcode,stock_cartons FROM products WHERE is_available=1");
+        const byId=new Map((products||[]).map(p=>[p.id,p]));
+        const byBarcode=new Map((products||[]).filter(p=>p.barcode).map(p=>[String(p.barcode),p]));
+        const requested=new Map(); const errors=[];
+        (Array.isArray(items)?items:[]).forEach((it,i)=>{
+            let prod=it.product_id?byId.get(parseInt(it.product_id,10)):null;
+            if(!prod&&it.barcode) prod=byBarcode.get(String(it.barcode).trim());
+            const actual=Number(it.actual_cartons);
+            if(!prod){errors.push(`سطر ${i+1}: منتج/باركود غير معروف`);return;}
+            if(!Number.isInteger(actual)||actual<0){errors.push(`سطر ${i+1}: كمية فعلية غير صالحة`);return;}
+            requested.set(prod.id,actual);
+        });
+        if(errors.length) return res.status(400).json({error:errors.join('، '),errors});
+        const auditItems=(products||[]).map(prod=>{
+            const sys=parseInt(prod.stock_cartons,10)||0;
+            const act=requested.has(prod.id)?requested.get(prod.id):sys;
+            return {product_id:prod.id,name:prod.name,barcode:prod.barcode||'',system_cartons:sys,actual_cartons:act,difference:act-sys,counted:requested.has(prod.id)};
+        });
+        const totalSys=auditItems.reduce((a,x)=>a+x.system_cartons,0);
+        const totalAct=auditItems.reduce((a,x)=>a+x.actual_cartons,0);
+        const diff=totalAct-totalSys;
+        const status=approve?(diff===0?'معتمد ومطابق 100%':`معتمد مع فرق ${diff>0?'+':''}${diff} كرتونة`):'مسودة جرد';
+        const auditId=await runInTransaction(async()=>{
+            const ins=await dbRunAsync("INSERT INTO inventory_audits (auditor_name,total_system_cartons,total_actual_cartons,discrepancy_cartons,status,notes) VALUES (?,?,?,?,?,?)",
+                [cleanAuditor,totalSys,totalAct,diff,status,cleanNotes]);
+            for(const ai of auditItems){
+                await dbRunAsync("INSERT INTO inventory_audit_items (audit_id,product_id,system_cartons,actual_cartons,difference) VALUES (?,?,?,?,?)",
+                    [ins.lastID,ai.product_id,ai.system_cartons,ai.actual_cartons,ai.difference]);
+                if(approve&&ai.counted&&ai.difference!==0){
+                    const cur=await dbGetAsync("SELECT stock_cartons FROM products WHERE id=?",[ai.product_id]);
+                    const before=parseInt(cur.stock_cartons,10)||0;
+                    await dbRunAsync("UPDATE products SET stock_cartons=? WHERE id=?",[ai.actual_cartons,ai.product_id]);
+                    await dbRunAsync("INSERT INTO stock_movements (product_id,movement_type,quantity_change,stock_before,stock_after,reference_type,reference_id,actor_name,notes) VALUES (?,'inventory_audit',?,?,?,?,?,?,?)",
+                        [ai.product_id,ai.actual_cartons-before,before,ai.actual_cartons,'inventory_audit',ins.lastID,cleanAuditor,cleanNotes]);
                 }
             }
-            totalAct += actQty;
-            auditItems.push({
-                product_id: p.id,
-                system_cartons: sysQty,
-                actual_cartons: actQty,
-                difference: actQty - sysQty
-            });
+            return ins.lastID;
         });
-
-        const diff = totalAct - totalSys;
-        const status = diff === 0 ? 'معتمد ومطابق 100%' : (diff < 0 ? `عجز (${Math.abs(diff)}) كرتونة` : `زيادة (${diff}) كرتونة`);
-
-        db.run(
-            `INSERT INTO inventory_audits (auditor_name, total_system_cartons, total_actual_cartons, discrepancy_cartons, status, notes)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [cleanAuditor, totalSys, totalAct, diff, status, cleanNotes],
-            function(err2) {
-                if (err2) return res.status(500).json({ error: err2.message });
-                const auditId = this.lastID;
-
-                const itemStmt = db.prepare("INSERT INTO inventory_audit_items (audit_id, product_id, system_cartons, actual_cartons, difference) VALUES (?, ?, ?, ?, ?)");
-                auditItems.forEach(ai => {
-                    itemStmt.run(auditId, ai.product_id, ai.system_cartons, ai.actual_cartons, ai.difference);
-                });
-                itemStmt.finalize(() => {
-                    res.json({
-                        success: true,
-                        auditId: auditId,
-                        totalSystemCartons: totalSys,
-                        totalActualCartons: totalAct,
-                        discrepancy: diff,
-                        status: status,
-                        message: `تم توثيق واعتماد محضر الجرد الفعلي للمخزن (رقم #${auditId}) بنجاح!`
-                    });
-                });
-            }
-        );
-    });
+        res.json({success:true,auditId,approved:!!approve,totalSystemCartons:totalSys,totalActualCartons:totalAct,discrepancy:diff,status,
+            items:auditItems.filter(x=>x.counted||x.difference!==0),
+            message:approve?`تم اعتماد الجرد #${auditId} وتعديل المخزون بسجل حركة`:`تم حفظ مسودة الجرد #${auditId} من غير تعديل مخزون`});
+    }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.get('/api/admin/stock-movements', requireRoles('warehouse','accountant'), async (req,res)=>{
+    const rows=await dbAllAsync(`SELECT m.*,p.name AS product_name,p.barcode FROM stock_movements m LEFT JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 200`).catch(()=>[]);
+    res.json(rows||[]);
 });
 
 // =========================================================================
 // 15.6 التحويل بين المخازن ومركبات التوزيع
 // =========================================================================
-app.get('/api/admin/transfers', requireAdminAuth, (req, res) => {
+app.get('/api/admin/transfers', requireRoles('warehouse'), (req, res) => {
     const sql = `
         SELECT t.*, p.name as product_name, p.unit_description
         FROM warehouse_transfers t
@@ -3560,7 +3615,7 @@ app.get('/api/admin/transfers', requireAdminAuth, (req, res) => {
     });
 });
 
-app.post('/api/admin/transfers', requireAdminAuth, (req, res) => {
+app.post('/api/admin/transfers', requireRoles('warehouse'), (req, res) => {
     const { from_location, to_location, product_id, quantity_cartons, notes } = req.body;
     const cleanFrom = sanitizeText(from_location, 100) || 'مستودع كفر حمزة الرئيسي';
     const cleanTo = sanitizeText(to_location, 100) || 'تروسيكل الإخلاص 1';
@@ -3632,36 +3687,55 @@ app.delete('/api/admin/branches/:id', requireAdminAuth, (req, res) => {
     });
 });
 
-// الموظفين وسائقي التروسيكل
-app.get('/api/admin/employees', requireAdminAuth, (req, res) => {
-    db.all("SELECT * FROM employees ORDER BY id ASC", (err, rows) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json(rows || []);
+// الموظفين وحسابات الدخول والأدوار (إدارة الحسابات للأدمن فقط)
+function publicEmployee(e){ if(!e) return e; const {password_hash, ...rest}=e; return {...rest, has_password: !!password_hash}; }
+app.get('/api/admin/employees', requireRoles('admin','warehouse','accountant'), (req,res)=>{
+    db.all("SELECT * FROM employees ORDER BY id ASC",(err,rows)=>{
+        if(err) return res.status(500).json({error:err.message});
+        res.json((rows||[]).map(publicEmployee));
     });
 });
-
-app.post('/api/admin/employees', requireAdminAuth, (req, res) => {
-    const { name, role, branch_or_vehicle, phone, status, notes } = req.body;
-    const cleanName = sanitizeText(name, 100);
-    const cleanRole = sanitizeText(role, 50);
-    if (!cleanName || !cleanRole) return res.status(400).json({ error: "اسم الموظف ووظيفته مطلوبان" });
-
-    db.run("INSERT INTO employees (name, role, branch_or_vehicle, phone, status, notes) VALUES (?, ?, ?, ?, ?, ?)",
-        [cleanName, cleanRole, sanitizeText(branch_or_vehicle, 100), sanitizeText(phone, 30), sanitizeText(status, 20) || 'نشط', sanitizeText(notes, 200)],
-        function(err) {
-            if (err) return res.status(500).json({ error: err.message });
-            res.json({ success: true, id: this.lastID, message: "تم تسجيل الموظف / السائق بنجاح" });
-        }
-    );
+app.post('/api/admin/employees', requireAdminAuth, async (req,res)=>{
+    const {name,role,branch_or_vehicle,phone,status,notes,username,password,auth_role,is_active}=req.body||{};
+    const cleanName=sanitizeText(name,100), cleanRole=sanitizeText(role,50)||'موظف';
+    const cleanUser=sanitizeText(String(username||''),60).toLowerCase();
+    const cleanAuth=EMPLOYEE_ROLES.includes(auth_role)?auth_role:'';
+    if(!cleanName) return res.status(400).json({error:'اسم الموظف مطلوب'});
+    if(cleanUser && (!cleanAuth || String(password||'').length<6)) return res.status(400).json({error:'حساب الدخول يحتاج دورًا صالحًا وكلمة سر 6 أحرف على الأقل'});
+    try{
+        const ins=await dbRunAsync("INSERT INTO employees (name,role,branch_or_vehicle,phone,status,notes,username,password_hash,auth_role,is_active) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [cleanName,cleanRole,sanitizeText(branch_or_vehicle,100),sanitizeText(phone,30),sanitizeText(status,20)||'نشط',sanitizeText(notes,200),cleanUser||null,cleanUser?hashCustomerPin(password):'',cleanAuth,is_active===false||is_active===0?0:1]);
+        res.json({success:true,id:ins.lastID,message:'تم تسجيل الموظف بنجاح'});
+    }catch(e){ res.status(/UNIQUE/i.test(e.message)?409:500).json({error:/UNIQUE/i.test(e.message)?'اسم المستخدم مستخدم بالفعل':e.message}); }
 });
-
-app.delete('/api/admin/employees/:id', requireAdminAuth, (req, res) => {
-    const id = parseInt(req.params.id, 10);
-    if (isNaN(id) || id <= 0) return res.status(400).json({ error: "معرف غير صالح" });
-
-    db.run("DELETE FROM employees WHERE id = ?", [id], function(err) {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json({ success: true, message: "تم حذف الموظف بنجاح" });
+app.put('/api/admin/employees/:id', requireAdminAuth, async (req,res)=>{
+    const id=parseInt(req.params.id,10); if(!id) return res.status(400).json({error:'معرف غير صالح'});
+    const b=req.body||{};
+    try{
+        const emp=await dbGetAsync("SELECT * FROM employees WHERE id=?",[id]);
+        if(!emp) return res.status(404).json({error:'الموظف غير موجود'});
+        const username=b.username!==undefined?sanitizeText(String(b.username||''),60).toLowerCase():(emp.username||'');
+        const authRole=b.auth_role!==undefined?(EMPLOYEE_ROLES.includes(b.auth_role)?b.auth_role:''):(emp.auth_role||'');
+        if(username && !authRole) return res.status(400).json({error:'اختر دورًا صالحًا لحساب الدخول'});
+        let hash=emp.password_hash||'';
+        if(b.password){ if(String(b.password).length<6) return res.status(400).json({error:'كلمة السر 6 أحرف على الأقل'}); hash=hashCustomerPin(b.password); }
+        if(username && !hash) return res.status(400).json({error:'عيّن كلمة سر لحساب الدخول'});
+        await dbRunAsync(`UPDATE employees SET name=?,role=?,branch_or_vehicle=?,phone=?,status=?,notes=?,username=?,password_hash=?,auth_role=?,is_active=? WHERE id=?`,
+        [sanitizeText(b.name,100)||emp.name,sanitizeText(b.role,50)||emp.role,
+         b.branch_or_vehicle!==undefined?sanitizeText(b.branch_or_vehicle,100):emp.branch_or_vehicle,
+         b.phone!==undefined?sanitizeText(b.phone,30):emp.phone,
+         b.status!==undefined?sanitizeText(b.status,20):emp.status,
+         b.notes!==undefined?sanitizeText(b.notes,200):emp.notes,
+         username||null,username?hash:'',authRole,
+         b.is_active!==undefined?(b.is_active?1:0):(emp.is_active??1),id]);
+        res.json({success:true,message:'تم تحديث الموظف'});
+    }catch(e){ res.status(/UNIQUE/i.test(e.message)?409:500).json({error:/UNIQUE/i.test(e.message)?'اسم المستخدم مستخدم بالفعل':e.message}); }
+});
+app.delete('/api/admin/employees/:id', requireAdminAuth, (req,res)=>{
+    const id=parseInt(req.params.id,10); if(!id) return res.status(400).json({error:'معرف غير صالح'});
+    db.run("DELETE FROM employees WHERE id=?",[id],function(err){
+        if(err) return res.status(500).json({error:err.message});
+        res.json({success:true,message:'تم حذف الموظف بنجاح'});
     });
 });
 
@@ -3712,7 +3786,7 @@ app.delete('/api/admin/tasks/:id', requireAdminAuth, (req, res) => {
 // =========================================================================
 // 15.9 كشف إذن الصرف المجمع للمخزن (Warehouse Picking Slip) لتجهيز حمولة التروسيكل
 // =========================================================================
-app.get('/api/admin/picking-slip', requireAdminAuth, (req, res) => {
+app.get('/api/admin/picking-slip', requireRoles('warehouse'), (req, res) => {
     const sql = `
         SELECT 
             p.id as product_id,
@@ -4322,7 +4396,7 @@ app.post('/api/driver/orders/:id/return', requireDriverAuth, async (req, res) =>
 });
 
 // 17.2 جلب كافة المرتجعات للوحة التحكم
-app.get('/api/admin/returns', requireAdminAuth, (req, res) => {
+app.get('/api/admin/returns', requireRoles('warehouse','accountant'), (req, res) => {
     const sql = `
         SELECT r.*, p.name as product_name, o.order_number, s.store_name, s.phone as store_phone
         FROM order_returns r
@@ -4338,7 +4412,7 @@ app.get('/api/admin/returns', requireAdminAuth, (req, res) => {
 });
 
 // 17.2.1 تسجيل مرتجع بضاعة أو تالف من لوحة التحكم الذكية (مغلف بـ Transaction ومحمي)
-app.post('/api/admin/returns', requireAdminAuth, async (req, res) => {
+app.post('/api/admin/returns', requireRoles('warehouse','accountant'), async (req, res) => {
     const { order_id, product_id, returned_cartons, return_reason, restock_option } = req.body || {};
     const orderId = parseInt(order_id, 10);
     const prodId = parseInt(product_id, 10);
@@ -4471,7 +4545,7 @@ async function buildTricycleRunReport(runId) {
 }
 
 // 17.2.5 إدارة يومية التروسيكل (فتح / قائمة / تقفيل / تقرير نهاية اليوم) - محمي للإدارة
-app.get('/api/admin/tricycle-runs', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/tricycle-runs', requireRoles('warehouse','accountant'), async (req, res) => {
     try {
         const runs = await dbAllAsync(
             `SELECT tr.*,
@@ -4491,7 +4565,7 @@ app.get('/api/admin/tricycle-runs', requireAdminAuth, async (req, res) => {
     }
 });
 
-app.get('/api/admin/tricycle-runs/active', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/tricycle-runs/active', requireRoles('warehouse','accountant'), async (req, res) => {
     try {
         const runs = await dbAllAsync(
             "SELECT * FROM tricycle_runs WHERE status = 'جاري التوزيع' ORDER BY id DESC"
@@ -4502,7 +4576,7 @@ app.get('/api/admin/tricycle-runs/active', requireAdminAuth, async (req, res) =>
     }
 });
 
-app.post('/api/admin/tricycle-runs/open', requireAdminAuth, async (req, res) => {
+app.post('/api/admin/tricycle-runs/open', requireRoles('warehouse','accountant'), async (req, res) => {
     const driverName = sanitizeText((req.body && req.body.driver_name) || '', 100);
     const vehicleName = sanitizeText((req.body && req.body.vehicle_name) || 'تروسيكل 1', 60);
     const zoneName = sanitizeText((req.body && req.body.zone_name) || '', 100);
@@ -4536,7 +4610,7 @@ app.post('/api/admin/tricycle-runs/open', requireAdminAuth, async (req, res) => 
     }
 });
 
-app.post('/api/admin/tricycle-runs/:id/close', requireAdminAuth, async (req, res) => {
+app.post('/api/admin/tricycle-runs/:id/close', requireRoles('warehouse','accountant'), async (req, res) => {
     const runId = parseInt(req.params.id, 10);
     const confirmWithPending = Boolean(req.body && req.body.confirm_close_with_pending);
     const closingNotes = sanitizeText((req.body && req.body.closing_notes) || '', 300);
@@ -4586,7 +4660,7 @@ app.post('/api/admin/tricycle-runs/:id/close', requireAdminAuth, async (req, res
     }
 });
 
-app.get('/api/admin/tricycle-runs/:id/report', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/tricycle-runs/:id/report', requireRoles('warehouse','accountant'), async (req, res) => {
     const runId = parseInt(req.params.id, 10);
     if (isNaN(runId) || runId <= 0) {
         return res.status(400).json({ error: 'معرف اليومية غير صالح' });
@@ -4812,7 +4886,7 @@ app.get(['/api/driver/location', '/api/driver/location/:order_id'], async (req, 
 });
 
 // 17.5 تحليلات الأرباح اليومية والمرتجعات والمصاريف التشغيلية للوحة الإدارة (محمي)
-app.get('/api/admin/profit-analytics', requireAdminAuth, (req, res) => {
+app.get('/api/admin/profit-analytics', requireRoles('accountant'), (req, res) => {
     const statsSql = `
         SELECT 
             COUNT(id) as total_orders,
@@ -4877,7 +4951,7 @@ app.get(['/preview', '/mobile'], (req, res) => {
 
 
 // ===== أسعار خاصة لكل تاجر (إدارة فقط) =====
-app.get('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/customers/:id/prices', requireRoles('accountant'), async (req, res) => {
     const storeId = parseInt(req.params.id, 10);
     if (!storeId) return res.status(400).json({ error: 'معرف التاجر غير صالح' });
     const rows = await dbAllAsync(
@@ -4885,7 +4959,7 @@ app.get('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) =>
          FROM merchant_prices mp JOIN products p ON p.id=mp.product_id WHERE mp.store_id=? ORDER BY p.name`, [storeId]).catch(()=>[]);
     res.json({ success: true, prices: rows || [] });
 });
-app.put('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) => {
+app.put('/api/admin/customers/:id/prices', requireRoles('accountant'), async (req, res) => {
     const storeId = parseInt(req.params.id, 10);
     const productId = parseInt(req.body && req.body.product_id, 10);
     const price = parseFloat(req.body && req.body.price);
@@ -4899,7 +4973,7 @@ app.put('/api/admin/customers/:id/prices', requireAdminAuth, async (req, res) =>
         [storeId, productId, Math.round(price*100)/100]);
     res.json({ success: true, message: 'تم حفظ السعر الخاص لهذا التاجر فقط' });
 });
-app.delete('/api/admin/customers/:id/prices/:productId', requireAdminAuth, async (req, res) => {
+app.delete('/api/admin/customers/:id/prices/:productId', requireRoles('accountant'), async (req, res) => {
     const storeId = parseInt(req.params.id, 10);
     const productId = parseInt(req.params.productId, 10);
     await dbRunAsync("DELETE FROM merchant_prices WHERE store_id=? AND product_id=?", [storeId, productId]);
@@ -4921,7 +4995,7 @@ app.get('/api/customer/loyalty', requireCustomerAuth, async (req, res) => {
         points_per_100_egp: cfg.pointsPer100, tier_discount_percent: tier.percent,
         transactions: txs || [] });
 });
-app.post('/api/admin/customers/:id/loyalty', requireAdminAuth, async (req, res) => {
+app.post('/api/admin/customers/:id/loyalty', requireRoles('accountant'), async (req, res) => {
     const storeId = parseInt(req.params.id, 10);
     const delta = parseInt(req.body && req.body.points, 10);
     if (!storeId || !delta) return res.status(400).json({ error: 'عدد نقاط صحيح غير صفري مطلوب' });
@@ -4944,14 +5018,14 @@ app.post('/api/admin/customers/:id/loyalty', requireAdminAuth, async (req, res) 
 });
 
 // ===== إشعارات واتساب المعلقة (إدارة) =====
-app.get('/api/admin/whatsapp-notifications', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/whatsapp-notifications', requireRoles('accountant'), async (req, res) => {
     const rows = await dbAllAsync(
         `SELECT n.*, s.store_name, o.order_number FROM whatsapp_notifications n
          LEFT JOIN stores s ON s.id=n.store_id LEFT JOIN orders o ON o.id=n.order_id
          ORDER BY n.id DESC LIMIT 100`).catch(()=>[]);
     res.json({ success: true, configured: isWhatsAppProviderConfigured(), notifications: rows || [] });
 });
-app.post('/api/admin/whatsapp-notifications/:id/retry', requireAdminAuth, async (req, res) => {
+app.post('/api/admin/whatsapp-notifications/:id/retry', requireRoles('accountant'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     const row = await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE id=?", [id]);
     if (!row) return res.status(404).json({ error: 'الإشعار غير موجود' });
@@ -4959,6 +5033,117 @@ app.post('/api/admin/whatsapp-notifications/:id/retry', requireAdminAuth, async 
     const after = await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE id=?", [id]);
     res.json({ success: true, notification: after,
         message: after.status === 'sent' ? 'تم إرسال إشعار واتساب' : 'الإشعار لسه معلق لحين ضبط WhatsApp Business API' });
+});
+
+
+// ===== تنبيهات الديون المتأخرة (مرة يوميًا لكل تاجر) =====
+function cairoDateString(d=new Date()){
+    return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+}
+async function checkOverdueDebts(){
+    const today=cairoDateString();
+    const stores=await dbAllAsync(
+        "SELECT id,store_name,phone,current_debt,credit_due_date FROM stores WHERE COALESCE(current_debt,0)>0 AND credit_due_date IS NOT NULL AND credit_due_date<>'' AND date(credit_due_date)<date(?)",[today]).catch(()=>[]);
+    let created=0;
+    for(const st of (stores||[])){
+        const ins=await dbRunAsync("INSERT OR IGNORE INTO overdue_debt_alerts (store_id,alert_date,debt_amount,credit_due_date) VALUES (?,?,?,?)",
+            [st.id,today,parseFloat(st.current_debt)||0,st.credit_due_date]).catch(()=>({changes:0}));
+        if(!ins.changes) continue;
+        created++;
+        const message=`الإخلاص للجملة والتوزيع\nتنبيه: مديونية محل ${st.store_name} بقيمة ${Number(st.current_debt||0).toLocaleString('ar-EG')} ج.م تجاوزت موعد السداد ${st.credit_due_date}. يرجى التواصل مع الإدارة للسداد.`;
+        await dbRunAsync("INSERT OR IGNORE INTO whatsapp_notifications (order_id,store_id,phone,event_type,message,status,dedupe_key) VALUES (NULL,?,?, 'overdue_debt',?,'pending',?)",
+            [st.id,normalizePhone(st.phone||''),message,`overdue:${st.id}:${today}`]).catch(()=>{});
+        const row=await dbGetAsync("SELECT * FROM whatsapp_notifications WHERE dedupe_key=?",[`overdue:${st.id}:${today}`]).catch(()=>null);
+        if(row&&row.status!=='sent') await attemptWhatsAppNotification(row);
+    }
+    return {today,overdue:(stores||[]).length,created};
+}
+app.get('/api/admin/overdue-debt-alerts', requireRoles('accountant'), async (req,res)=>{
+    const rows=await dbAllAsync(`SELECT a.*,s.store_name,s.phone FROM overdue_debt_alerts a JOIN stores s ON s.id=a.store_id ORDER BY a.id DESC LIMIT 200`).catch(()=>[]);
+    res.json({success:true,alerts:rows||[]});
+});
+app.post('/api/admin/overdue-debt-alerts/check', requireRoles('accountant'), async (req,res)=>{
+    const out=await checkOverdueDebts();
+    res.json({success:true,...out,message:out.created?`تم إنشاء ${out.created} تنبيه دين متأخر`:'لا تنبيهات جديدة اليوم'});
+});
+setTimeout(()=>{ checkOverdueDebts().catch(()=>{}); },15000).unref();
+setInterval(()=>{ checkOverdueDebts().catch(()=>{}); },6*60*60*1000).unref();
+
+// ===== استيراد منتجات CSV مع معاينة =====
+function parseCsv(text){
+    const rows=[]; let row=[],cell='',quoted=false;
+    const src=String(text||'').replace(/^\uFEFF/,'');
+    for(let i=0;i<src.length;i++){
+        const c=src[i],n=src[i+1];
+        if(quoted){ if(c==='"'&&n==='"'){cell+='"';i++;} else if(c==='"') quoted=false; else cell+=c; }
+        else if(c==='"') quoted=true;
+        else if(c===','||c===';'){row.push(cell.trim());cell='';}
+        else if(c==='\n'){row.push(cell.trim());if(row.some(x=>x!==''))rows.push(row);row=[];cell='';}
+        else if(c!=='\r') cell+=c;
+    }
+    row.push(cell.trim()); if(row.some(x=>x!==''))rows.push(row);
+    return rows;
+}
+const CSV_HEADERS={name:['name','اسم المنتج','الاسم','الصنف'],barcode:['barcode','الباركود'],brand:['brand','الماركة','الشركة'],
+ category:['category','القسم','التصنيف'],unit_description:['unit_description','الوحدة','وصف الوحدة'],
+ pieces_per_carton:['pieces_per_carton','عدد القطع','قطع الكرتونة'],wholesale_price:['wholesale_price','سعر الجملة','السعر'],
+ cost_price:['cost_price','التكلفة','سعر التكلفة'],retail_suggested_price:['retail_suggested_price','سعر البيع المقترح'],
+ stock_cartons:['stock_cartons','المخزون','الكمية'],min_order_cartons:['min_order_cartons','الحد الأدنى'],image_url:['image_url','الصورة','رابط الصورة']};
+async function previewProductImport(csvText){
+    const rows=parseCsv(csvText);
+    if(rows.length<2) return {rows:[],errors:['الملف يحتاج صف عناوين وصف منتج واحد على الأقل']};
+    const headers=rows[0].map(h=>String(h).trim().toLowerCase());
+    const col={};
+    Object.entries(CSV_HEADERS).forEach(([key,aliases])=>{ col[key]=headers.findIndex(h=>aliases.map(a=>a.toLowerCase()).includes(h)); });
+    if(col.name<0||col.wholesale_price<0) return {rows:[],errors:['لازم أعمدة name و wholesale_price (أو الاسم وسعر الجملة)']};
+    const cats=await dbAllAsync("SELECT id,name FROM categories").catch(()=>[]);
+    const existing=await dbAllAsync("SELECT id,name,barcode FROM products").catch(()=>[]);
+    const out=[],errors=[];
+    rows.slice(1,1001).forEach((r,idx)=>{
+        const get=k=>col[k]>=0?String(r[col[k]]??'').trim():'';
+        const item={line:idx+2,name:sanitizeText(get('name'),100),barcode:sanitizeText(get('barcode'),64),brand:sanitizeText(get('brand'),50),
+          category_name:get('category'),unit_description:sanitizeText(get('unit_description'),50)||'كرتونة',
+          pieces_per_carton:parseInt(get('pieces_per_carton'),10)||1,wholesale_price:parseFloat(get('wholesale_price')),
+          cost_price:parseFloat(get('cost_price'))||0,retail_suggested_price:parseFloat(get('retail_suggested_price'))||0,
+          stock_cartons:parseInt(get('stock_cartons'),10)||0,min_order_cartons:parseInt(get('min_order_cartons'),10)||1,image_url:get('image_url')};
+        const cat=(cats||[]).find(c=>String(c.name).trim()===item.category_name)||(cats||[])[0];
+        item.category_id=cat?cat.id:1;
+        const match=(existing||[]).find(p=>(item.barcode&&String(p.barcode||'')===item.barcode)||String(p.name).trim()===item.name);
+        item.action=match?'update':'create'; item.existing_id=match?match.id:null;
+        if(!item.name) errors.push(`سطر ${item.line}: الاسم مفقود`);
+        if(!isFinite(item.wholesale_price)||item.wholesale_price<0) errors.push(`سطر ${item.line}: سعر الجملة غير صالح`);
+        if(item.stock_cartons<0) errors.push(`سطر ${item.line}: المخزون سالب`);
+        out.push(item);
+    });
+    return {rows:out,errors};
+}
+app.get('/api/admin/products/import-template', requireRoles('warehouse'), (req,res)=>{
+    res.setHeader('Content-Type','text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition','attachment; filename="ikhlas-products-template.csv"');
+    res.send('\uFEFFname,barcode,brand,category,unit_description,pieces_per_carton,wholesale_price,cost_price,retail_suggested_price,stock_cartons,min_order_cartons,image_url\nزيت مثال 700مل,6220000000000,مثال,زيوت,كرتونة 12 زجاجة,12,600,500,55,20,1,\n');
+});
+app.post('/api/admin/products/import', requireRoles('warehouse'), async (req,res)=>{
+    const csvText=String((req.body&&req.body.csv)||'');
+    if(!csvText.trim()) return res.status(400).json({error:'ابعت محتوى CSV'});
+    const preview=await previewProductImport(csvText);
+    if(req.body.previewOnly||preview.errors.length)
+        return res.json({success:preview.errors.length===0,preview:true,rows:preview.rows,errors:preview.errors,
+            message:preview.errors.length?'فيه أخطاء لازم تتصلح قبل الحفظ':'المعاينة سليمة، أكد الحفظ للاستيراد'});
+    let created=0,updated=0;
+    await runInTransaction(async()=>{
+        for(const it of preview.rows){
+            if(it.existing_id){
+                await dbRunAsync(`UPDATE products SET category_id=?,name=?,brand=?,barcode=?,unit_description=?,pieces_per_carton=?,wholesale_price=?,cost_price=?,retail_suggested_price=?,stock_cartons=?,min_order_cartons=?,image_url=? WHERE id=?`,
+                [it.category_id,it.name,it.brand,it.barcode,it.unit_description,it.pieces_per_carton,it.wholesale_price,it.cost_price,it.retail_suggested_price,it.stock_cartons,it.min_order_cartons,it.image_url,it.existing_id]);
+                updated++;
+            }else{
+                await dbRunAsync(`INSERT INTO products (category_id,name,brand,barcode,unit_description,pieces_per_carton,wholesale_price,cost_price,retail_suggested_price,stock_cartons,min_order_cartons,image_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                [it.category_id,it.name,it.brand,it.barcode,it.unit_description,it.pieces_per_carton,it.wholesale_price,it.cost_price,it.retail_suggested_price,it.stock_cartons,it.min_order_cartons,it.image_url]);
+                created++;
+            }
+        }
+    });
+    res.json({success:true,created,updated,rows:preview.rows,errors:[],message:`تم الاستيراد: ${created} جديد و${updated} تحديث`});
 });
 
 // ===== فاتورة قابلة للطباعة/الحفظ PDF =====
@@ -4993,7 +5178,7 @@ app.get('/api/customer/orders/:id/invoice', requireCustomerAuth, async (req, res
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(built.html);
 });
-app.get('/api/admin/orders/:id/invoice', requireAdminAuth, async (req, res) => {
+app.get('/api/admin/orders/:id/invoice', requireRoles('accountant','warehouse'), async (req, res) => {
     const built = await buildInvoiceHtml(parseInt(req.params.id, 10)).catch(()=>null);
     if (!built) return res.status(404).json({ error: 'الطلب غير موجود' });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');

@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS products (
     category_id INTEGER REFERENCES categories(id),
     name TEXT NOT NULL,
     brand TEXT,
+    barcode TEXT DEFAULT '',
     unit_description TEXT NOT NULL,          -- مثال: كرتونة 12 زجاجة، باكتة 10 كيس
     pieces_per_carton INTEGER DEFAULT 1,     -- عدد القطع داخل الكرتونة
     cost_price REAL DEFAULT 0.0,             -- سعر تكلفة الشراء على المخزن (لحساب الأرباح)
