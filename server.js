@@ -1085,6 +1085,8 @@ app.post('/api/customer/auth/verify-otp', async (req, res) => {
         const token = createSignedToken({
             sub: `store:${store.id}`,
             role: 'customer',
+            authLevel: 'otp',
+            verified: true,
             storeId: store.id,
             phone: store.phone,
             storeName: store.store_name
@@ -1093,6 +1095,8 @@ app.post('/api/customer/auth/verify-otp', async (req, res) => {
         return res.json({
             success: true,
             token,
+            authLevel: 'otp',
+            verified: true,
             customer: {
                 id: store.id,
                 phone: store.phone,
@@ -1110,12 +1114,98 @@ app.post('/api/customer/auth/verify-otp', async (req, res) => {
     }
 });
 
+// 0.2.0 First-time Merchant Registration (no WhatsApp OTP required; cash-only until verified/activated by admin)
+const registerAttemptsByIp = new Map();
+
+app.post('/api/customer/register', async (req, res) => {
+    const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const ipLimit = checkRateBucket(registerAttemptsByIp, ip, 10, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+        return res.status(429).json({
+            success: false,
+            error: `تم تجاوز الحد المسموح لمحاولات التسجيل. يرجى الانتظار ${ipLimit.retryMinutes} دقيقة.`
+        });
+    }
+
+    const storeName = sanitizeText((req.body && (req.body.store_name || req.body.storeName)) || '', 100);
+    const phone = normalizePhone((req.body && req.body.phone) || '');
+    const zoneId = Math.max(1, parseInt((req.body && (req.body.zone_id || req.body.zoneId)) || 1, 10) || 1);
+    const addressDetails = sanitizeText((req.body && (req.body.address_details || req.body.address)) || '', 200);
+
+    if (!storeName || storeName.length < 2) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال اسم المحل (حرفين على الأقل)' });
+    }
+    if (!phone || phone.length < 10 || phone.length > 15) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال رقم موبايل صحيح' });
+    }
+    if (!addressDetails || addressDetails.length < 2) {
+        return res.status(400).json({ success: false, error: 'يرجى إدخال العنوان التفصيلي' });
+    }
+
+    try {
+        const store = await runInTransaction(async () => {
+            const existing = await dbGetAsync("SELECT id FROM stores WHERE phone = ?", [phone]);
+            if (existing) {
+                throw new HttpError(409, 'رقم الموبايل مسجل بالفعل. لا يمكن تكرار التسجيل بنفس الرقم.');
+            }
+            const ins = await dbRunAsync(
+                `INSERT INTO stores
+                 (store_name, owner_name, phone, zone_id, address_details, credit_limit, wallet_balance, current_debt, monthly_target_cartons, achieved_target_cartons, target_bonus_description)
+                 VALUES (?, ?, ?, ?, ?, 0.0, 0.0, 0.0, 0, 0, '')`,
+                [storeName, storeName, phone, zoneId, addressDetails]
+            );
+            return dbGetAsync(
+                "SELECT id, store_name, owner_name, phone, zone_id, address_details FROM stores WHERE id = ?",
+                [ins.lastID]
+            );
+        });
+
+        const token = createSignedToken({
+            sub: `store:${store.id}`,
+            role: 'customer',
+            authLevel: 'registered',
+            verified: false,
+            storeId: store.id,
+            phone: store.phone,
+            storeName: store.store_name
+        }, CUSTOMER_TOKEN_TTL_MS);
+
+        return res.status(201).json({
+            success: true,
+            token,
+            authLevel: 'registered',
+            verified: false,
+            customer: {
+                id: store.id,
+                phone: store.phone,
+                store_name: store.store_name,
+                owner_name: store.owner_name,
+                zone_id: store.zone_id,
+                address_details: store.address_details || ''
+            },
+            message: 'تم تسجيل بيانات المحل بنجاح! يمكنك الآن التصفح والطلب كاش عند الاستلام.'
+        });
+    } catch (err) {
+        if (err instanceof HttpError) {
+            return res.status(err.status).json({
+                success: false,
+                exists: err.status === 409,
+                error: err.message
+            });
+        }
+        console.error('[Customer Register Error]', err.message);
+        return res.status(500).json({ success: false, error: 'تعذر إتمام التسجيل حالياً' });
+    }
+});
+
 app.post('/api/customer/auth/verify', (req, res) => {
     const token = (req.body && req.body.token) || extractBearerToken(req);
     const payload = verifySignedToken(token);
     if (payload && payload.role === 'customer' && payload.storeId) {
         return res.json({
             valid: true,
+            authLevel: payload.authLevel || (payload.verified ? 'otp' : 'registered'),
+            verified: Boolean(payload.verified),
             customer: {
                 id: payload.storeId,
                 phone: payload.phone,
@@ -1416,6 +1506,13 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
     const isCredit = safeMethod === 'آجل' || (safeNotes && safeNotes.includes('طريقة الدفع: آجل'));
     const isWallet = safeMethod === 'محفظة' || (safeNotes && safeNotes.includes('طريقة الدفع: محفظة'));
 
+    // حماية المحفظة والآجل: التاجر المسجل بدون توثيق واتساب يطلب كاش فقط
+    if (req.customer && (isCredit || isWallet) && req.customer.verified !== true) {
+        return res.status(403).json({
+            error: 'الدفع بالمحفظة أو الآجل يتطلب توثيق الحساب وتفعيله من الإدارة أولاً. يمكنك إتمام الطلب كاش عند الاستلام الآن.'
+        });
+    }
+
     try {
         const result = await runInTransaction(async () => {
             // 1. تحديد التاجر (للتاجر الموثق من التوكن حصراً، وللمدير يمكن التحديد بالـ store_id أو الهاتف)
@@ -1437,27 +1534,43 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
                 }
             }
 
-            // 2. جلب الأسعار والتكلفة الحقيقية من قاعدة البيانات حصراً (منع التلاعب بالأسعار)
+            // 2. جلب الأسعار والتكلفة والمخزون الحقيقي من قاعدة البيانات حصراً (منع التلاعب بالأسعار أو تجاوز المخزون)
             const placeholders = productIds.map(() => '?').join(',');
             const prodRows = await dbAllAsync(
-                `SELECT id, wholesale_price, cost_price, name FROM products WHERE id IN (${placeholders})`,
+                `SELECT id, wholesale_price, cost_price, name, stock_cartons FROM products WHERE id IN (${placeholders})`,
                 productIds
             );
             const prodMap = {};
             prodRows.forEach(p => { prodMap[p.id] = p; });
+
+            // تجميع الكميات لو نفس الصنف اتبعت أكتر من مرة
+            const qtyByProduct = new Map();
+            for (const it of items) {
+                const pid = parseInt(it.id, 10);
+                if (!prodMap[pid]) continue;
+                const rawQty = parseInt(it.quantity, 10);
+                const addQty = (!isNaN(rawQty) && rawQty > 0) ? rawQty : 1;
+                qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + addQty);
+            }
 
             let itemsSubtotal = 0;
             let totalCost = 0;
             let totalCartons = 0;
             const validatedItems = [];
 
-            for (const it of items) {
-                const pid = parseInt(it.id, 10);
+            for (const [pid, requestedQty] of qtyByProduct.entries()) {
                 const prod = prodMap[pid];
                 if (!prod) continue;
 
-                // حماية صارمة: الكمية بين 1 و 500 كرتونة لكل صنف
-                const itQty = Math.max(1, Math.min(500, parseInt(it.quantity, 10) || 1));
+                const itQty = Math.max(1, Math.min(500, requestedQty));
+                const availableStock = Math.max(0, parseInt(prod.stock_cartons, 10) || 0);
+                if (availableStock <= 0) {
+                    throw new HttpError(400, `عفواً، الصنف "${prod.name}" غير متوفر بالمخزون حالياً (المتاح: 0 كرتونة).`);
+                }
+                if (itQty > availableStock) {
+                    throw new HttpError(400, `عفواً، الكمية المطلوبة من "${prod.name}" (${itQty} كرتونة) أكبر من المخزون المتاح (${availableStock} كرتونة).`);
+                }
+
                 const itPrice = parseFloat(prod.wholesale_price) || 0;
                 const itCost = parseFloat(prod.cost_price) || (itPrice * 0.92);
 
@@ -1555,17 +1668,19 @@ app.post('/api/orders', requireCustomerAuth, async (req, res) => {
             const updNum = await dbRunAsync("UPDATE orders SET order_number = ? WHERE id = ?", [orderNum, orderId]);
             if (updNum.changes !== 1) throw new Error('تعذر تحديث رقم الفاتورة');
 
-            // 5. تسجيل أصناف الفاتورة وخصم المخزون لكل صنف داخل نفس المعاملة
+            // 5. تسجيل أصناف الفاتورة وخصم المخزون بشكل ذري ومشروط لكل صنف داخل نفس المعاملة
             for (const it of validatedItems) {
                 await dbRunAsync(
                     "INSERT INTO order_items (order_id, product_id, quantity_cartons, unit_price, unit_cost, subtotal) VALUES (?, ?, ?, ?, ?, ?)",
                     [orderId, it.id, it.qty, it.price, it.cost, it.subtotal]
                 );
                 const updStock = await dbRunAsync(
-                    "UPDATE products SET stock_cartons = MAX(0, stock_cartons - ?) WHERE id = ?",
-                    [it.qty, it.id]
+                    "UPDATE products SET stock_cartons = stock_cartons - ? WHERE id = ? AND stock_cartons >= ?",
+                    [it.qty, it.id, it.qty]
                 );
-                if (updStock.changes !== 1) throw new Error(`تعذر خصم المخزون للصنف #${it.id}`);
+                if (updStock.changes !== 1) {
+                    throw new HttpError(400, `عفواً، المخزون المتاح من "${it.name}" غير كافٍ لإتمام الطلب.`);
+                }
             }
 
             // 6. تحديث تارجت الكراتين للتاجر
@@ -1845,8 +1960,11 @@ app.get('/api/customer/orders', requireCustomerAuth, (req, res) => {
     });
 });
 
-// 14.2 سجل حركات المحفظة (محمي بتوكن التاجر أو الإدارة)
+// 14.2 سجل حركات المحفظة (محمي بتوكن التاجر الموثق أو الإدارة)
 app.get('/api/customer/wallet/transactions', requireCustomerAuth, (req, res) => {
+    if (req.customer && req.customer.verified !== true) {
+        return res.status(403).json({ error: 'عرض حركات المحفظة يتطلب توثيق الحساب بكود واتساب وتفعيله من الإدارة' });
+    }
     const requestedPhone = normalizePhone(req.query.phone || '');
     if (req.customer && requestedPhone && requestedPhone !== normalizePhone(req.customer.phone)) {
         return res.status(403).json({ error: 'غير مصرح: لا يمكنك عرض محفظة تاجر آخر' });
