@@ -230,8 +230,89 @@ const dbPath = process.env.DATABASE_PATH
     : path.join(__dirname, 'database', 'database.sqlite');
 const dbDir = path.dirname(dbPath);
 const seedDir = path.join(__dirname, 'database');
+const backupDir = process.env.BACKUP_DIR
+    ? path.resolve(process.env.BACKUP_DIR)
+    : path.join(dbDir, 'backups');
+const BACKUP_RETENTION_DAYS = Math.max(1, parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 14);
+const BACKUP_FILE_RE = /^ikhlas_backup_[\w-]+\.sqlite$/;
+
 if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
+if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
 const db = new sqlite3.Database(dbPath);
+
+function verifySqliteFile(filePath) {
+    return new Promise((resolve) => {
+        const tmpDb = new sqlite3.Database(filePath, sqlite3.OPEN_READONLY, (openErr) => {
+            if (openErr) return resolve({ ok: false, error: openErr.message });
+            tmpDb.get('PRAGMA integrity_check;', (err, row) => {
+                const ok = !err && row && row.integrity_check === 'ok';
+                const result = ok
+                    ? { ok: true }
+                    : { ok: false, error: err ? err.message : (row && row.integrity_check) || 'integrity check failed' };
+                tmpDb.close(() => resolve(result));
+            });
+        });
+    });
+}
+
+function pruneOldBackups() {
+    try {
+        const cutoffMs = Date.now() - BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+        for (const name of fs.readdirSync(backupDir)) {
+            if (!BACKUP_FILE_RE.test(name)) continue;
+            const full = path.join(backupDir, name);
+            const stat = fs.statSync(full);
+            if (stat.isFile() && stat.mtimeMs < cutoffMs) {
+                fs.unlinkSync(full);
+            }
+        }
+    } catch (e) {
+        console.warn('[Backup Prune]', e.message);
+    }
+}
+
+function listLocalBackups() {
+    if (!fs.existsSync(backupDir)) return [];
+    return fs.readdirSync(backupDir)
+        .filter((name) => BACKUP_FILE_RE.test(name))
+        .map((name) => {
+            const full = path.join(backupDir, name);
+            const stat = fs.statSync(full);
+            return {
+                filename: name,
+                sizeBytes: stat.size,
+                createdAt: stat.mtime.toISOString()
+            };
+        })
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+async function createLocalDatabaseBackup(reason = 'نسخة احتياطية يومية تلقائية') {
+    if (!fs.existsSync(dbPath)) return { ok: false, error: 'ملف قاعدة البيانات غير موجود' };
+    try {
+        if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+        await new Promise((resolve) => db.run("PRAGMA wal_checkpoint(TRUNCATE);", () => resolve()));
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const filename = `ikhlas_backup_${stamp}.sqlite`;
+        const tmpPath = path.join(backupDir, `.${filename}.tmp`);
+        const finalPath = path.join(backupDir, filename);
+
+        fs.copyFileSync(dbPath, tmpPath);
+        const check = await verifySqliteFile(tmpPath);
+        if (!check.ok) {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+            return { ok: false, error: `فشل فحص سلامة النسخة: ${check.error}` };
+        }
+        fs.renameSync(tmpPath, finalPath);
+        pruneOldBackups();
+        const stat = fs.statSync(finalPath);
+        console.log(`[Backup OK] ${filename} (${stat.size} bytes) — ${reason}`);
+        return { ok: true, filename, path: finalPath, sizeBytes: stat.size };
+    } catch (e) {
+        console.warn('[Local Backup Error]', e.message);
+        return { ok: false, error: e.message };
+    }
+}
 
 // 🛡️ إشعار فوري ونسخ احتياطي سحابي عبر تليجرام (TG_BOT_TOKEN + TG_CHAT_ID)
 async function notifyTelegramText(htmlText) {
@@ -266,8 +347,22 @@ async function backupDatabaseToTelegram(reason = 'نسخة احتياطية دو
         return false;
     }
 }
+
+// جدولة نسخة احتياطية يومية تلقائية على القرص الدائم (مع تجنب التكرار إذا أُخذت نسخة اليوم)
+if (process.env.DISABLE_AUTO_BACKUP !== '1') {
+    setTimeout(() => {
+        try {
+            const today = new Date().toISOString().slice(0, 10);
+            const hasToday = listLocalBackups().some((b) => b.createdAt.slice(0, 10) === today);
+            if (!hasToday) createLocalDatabaseBackup('نسخة احتياطية يومية عند بدء التشغيل');
+        } catch (_) {}
+    }, 15000).unref();
+    setInterval(() => {
+        createLocalDatabaseBackup('نسخة احتياطية يومية تلقائية');
+    }, 24 * 60 * 60 * 1000).unref();
+}
 if (process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID) {
-    setInterval(() => { backupDatabaseToTelegram('نسخة احتياطية تلقائية كل 6 ساعات'); }, 6 * 60 * 60 * 1000);
+    setInterval(() => { backupDatabaseToTelegram('نسخة احتياطية تلقائية كل 6 ساعات'); }, 6 * 60 * 60 * 1000).unref();
 }
 
 // ضبط فائق الأداء لقاعدة بيانات SQLite للبيانات الضخمة والتزاحم العالي
@@ -1856,6 +1951,48 @@ app.post('/api/admin/backup-telegram', requireAdminAuth, async (req, res) => {
     const ok = await backupDatabaseToTelegram('نسخة احتياطية يدوية من لوحة التحكم');
     if (ok) return res.json({ success: true, message: 'تم إرسال النسخة الاحتياطية لقاعدة البيانات إلى تليجرام بنجاح!' });
     return res.status(500).json({ error: 'تعذر إرسال النسخة الاحتياطية إلى تليجرام' });
+});
+
+// 14.2.4 فحص صحة السيرفر وقاعدة البيانات (Render Health Check)
+app.get('/api/health', (req, res) => {
+    db.get('SELECT 1 as ok', (err) => {
+        if (err) {
+            return res.status(500).json({ status: 'error', db: 'unreachable' });
+        }
+        return res.json({
+            status: 'ok',
+            db: 'connected',
+            whatsappConfigured: isWhatsAppProviderConfigured(),
+            telegramBackupConfigured: Boolean(process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID),
+            uptimeSeconds: Math.floor(process.uptime())
+        });
+    });
+});
+
+// 14.2.5 قائمة النسخ الاحتياطية اليومية وإنشاء نسخة فورية (محمي للإدارة)
+app.get('/api/admin/backups', requireAdminAuth, (req, res) => {
+    try {
+        res.json({
+            success: true,
+            retentionDays: BACKUP_RETENTION_DAYS,
+            backups: listLocalBackups()
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/admin/backups/create', requireAdminAuth, async (req, res) => {
+    const result = await createLocalDatabaseBackup('نسخة احتياطية يدوية من لوحة التحكم');
+    if (!result.ok) {
+        return res.status(500).json({ success: false, error: result.error });
+    }
+    return res.json({
+        success: true,
+        filename: result.filename,
+        sizeBytes: result.sizeBytes,
+        message: 'تم إنشاء نسخة احتياطية محلية والتحقق من سلامتها بنجاح!'
+    });
 });
 
 // 14.3 إضافة كوبون جديد من لوحة الإدارة (محمي)

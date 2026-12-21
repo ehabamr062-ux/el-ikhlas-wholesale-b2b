@@ -2,12 +2,26 @@ services:
   - type: web
     name: el-ikhlas-wholesale-b2b
     runtime: node
-    plan: free
+    # القرص الدائم (Persistent Disk) يتطلب خطة starter فأعلى على Render لضمان عدم فقدان بيانات SQLite
+    plan: starter
     buildCommand: npm install
     startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: ikhlas-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
+      - key: PUBLIC_URL
+        sync: false
+      - key: DATABASE_PATH
+        value: /var/data/database.sqlite
+      - key: BACKUP_DIR
+        value: /var/data/backups
+      - key: BACKUP_RETENTION_DAYS
+        value: "14"
       - key: ADMIN_USER
         sync: false
       - key: ADMIN_PASS
@@ -22,11 +36,9 @@ services:
         sync: false
       - key: WA_OTP_TEMPLATE_NAME
         sync: false
+      - key: WA_TEMPLATE_LANG
+        value: ar
       - key: TG_BOT_TOKEN
         sync: false
       - key: TG_CHAT_ID
         sync: false
-      # تحذير: خطة Render المجانية لا تحتفظ بالملفات المحلية بعد إعادة التشغيل أو Deploy.
-      # في الإنتاج، استخدم Persistent Disk (خطة مدفوعة) أو قاعدة بيانات سحابية دائمة، مع تفعيل نسخ تليجرام الاحتياطية.
-      - key: DATABASE_PATH
-        value: ./database/database.sqlite

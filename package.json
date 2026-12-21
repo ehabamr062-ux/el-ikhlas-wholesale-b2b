@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "backup": "node scripts/backup-db.js",
+    "restore": "node scripts/restore-backup.js"
   },
   "engines": {
     "node": ">=18.0.0"
