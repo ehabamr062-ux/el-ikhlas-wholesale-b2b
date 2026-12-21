@@ -891,6 +891,14 @@
             }
         }
 
+        function getOrderPaymentType(order) {
+            const method = String((order && order.payment_method) || 'كاش عند الاستلام');
+            const notes = String((order && order.driver_notes) || '');
+            if (method === 'آجل' || notes.includes('طريقة الدفع: آجل')) return 'credit';
+            if (method === 'محفظة' || notes.includes('طريقة الدفع: محفظة')) return 'wallet';
+            return 'cash';
+        }
+
         // Render Summary Bar
         function renderSummary() {
             let totalCartons = 0;
@@ -900,7 +908,9 @@
             allOrders.forEach(o => {
                 totalCartons += (o.total_cartons || 0);
                 if (o.status !== 'تم التسليم بالكامل' && o.status !== 'تم التسليم مع مرتجع جزئي') {
-                    cashExpected += (o.total_amount || 0);
+                    if (getOrderPaymentType(o) === 'cash') {
+                        cashExpected += (Number(o.total_amount) || 0);
+                    }
                 } else {
                     deliveredCount++;
                 }
@@ -1011,7 +1021,7 @@
 
                             <div class="order-footer">
                                 <div class="total-row">
-                                    <span class="total-label">المبلغ المطلوب تحصيله كاش:</span>
+                                    <span class="total-label">${getOrderPaymentType(order) === 'cash' ? 'المبلغ المطلوب تحصيله كاش:' : getOrderPaymentType(order) === 'wallet' ? 'مدفوع بالمحفظة (كاش: 0 ج.م):' : 'آجل على الحساب (كاش: 0 ج.م):'}</span>
                                     <span class="total-amount">${Number(order.total_amount).toLocaleString('ar-EG')} ج.م</span>
                                 </div>
 
@@ -1022,7 +1032,7 @@
                                     </button>
                                     <button class="btn-action btn-deliver" onclick="confirmDelivery(${order.id})" ${isDelivered ? 'disabled' : ''}>
                                         <i class="fa-solid fa-circle-check"></i>
-                                        ${isDelivered ? 'تم التسليم بالكامل' : 'تم التسليم وتحصيل الكاش'}
+                                        ${isDelivered ? 'تم التسليم بالكامل' : getOrderPaymentType(order) === 'cash' ? 'تم التسليم وتحصيل الكاش' : getOrderPaymentType(order) === 'wallet' ? 'تم التسليم (محفظة)' : 'تم التسليم (آجل)'}
                                     </button>
                                 </div>
                                 <button class="btn-action btn-print-receipt" onclick="printThermalInvoice(${order.id})" style="background:#334155; color:#fff; width:100%; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px; border-radius:10px; border:none; padding:11px; font-weight:700; cursor:pointer;">
@@ -1132,16 +1142,28 @@
             const order = allOrders.find(o => o.id === orderId);
             if (!order) return;
 
-            const confirmMsg = `تأكيد تسليم طلبية ${order.store_name}؟\nالمبلغ المحصل كاش: ${order.total_amount} ج.م`;
+            const payType = getOrderPaymentType(order);
+            const expectedCash = payType === 'cash' ? (Number(order.total_amount) || 0) : 0;
+            const confirmMsg = payType === 'cash'
+                ? `تأكيد تسليم طلبية ${order.store_name}؟\nالمبلغ المحصل كاش: ${expectedCash} ج.م`
+                : payType === 'wallet'
+                    ? `تأكيد تسليم طلبية ${order.store_name}؟\nطريقة السداد: محفظة (الكاش المطلوب: 0 ج.م)`
+                    : `تأكيد تسليم طلبية ${order.store_name}؟\nطريقة السداد: آجل على الحساب (الكاش المطلوب: 0 ج.م)`;
             if (!confirm(confirmMsg)) return;
+
+            const notesText = payType === 'cash'
+                ? 'تم التسليم باليد واستلام الكاش'
+                : payType === 'wallet'
+                    ? 'تم التسليم باليد (مدفوع بالمحفظة)'
+                    : 'تم التسليم باليد (آجل على الحساب)';
 
             try {
                 const res = await fetch(`/api/driver/orders/${orderId}/deliver`, {
                     method: 'POST',
                     headers: getDriverAuthHeaders(),
                     body: JSON.stringify({
-                        collected_cash: order.total_amount,
-                        driver_notes: 'تم التسليم باليد واستلام الكاش'
+                        collected_cash: expectedCash,
+                        driver_notes: notesText
                     })
                 });
                 if (res.status === 401 || res.status === 403) {
@@ -1329,7 +1351,7 @@
                         </div>
                     ` : ''}
                     <div style="display: flex; justify-content: space-between; font-size: 15px; font-weight: 900; background: #f1f5f9; padding: 6px 8px; border-radius: 6px; border: 1px solid #000;">
-                        <span>الصافي المطلوب كاش:</span>
+                        <span>${getOrderPaymentType(order) === 'cash' ? 'الصافي المطلوب كاش:' : getOrderPaymentType(order) === 'wallet' ? 'مدفوع بالمحفظة (المطلوب كاش: 0):' : 'آجل على الحساب (المطلوب كاش: 0):'}</span>
                         <span>${order.total_amount.toLocaleString('ar-EG')} ج.م</span>
                     </div>
                 </div>

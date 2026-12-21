@@ -49,12 +49,12 @@ CREATE TABLE IF NOT EXISTS stores (
     zone_id INTEGER REFERENCES zones(id),
     address_details TEXT,
     landmark TEXT,                           -- علامة مميزة بجوار المحل
-    credit_limit REAL DEFAULT 4000.0,        -- حد الشراء الآجل المعتمد (افتراضياً 4,000 ج.م)
+    credit_limit REAL DEFAULT 0.0,             -- حد الشراء الآجل المعتمد (افتراضياً 0.0 ج.م حتى يحدده المدير)
     current_debt REAL DEFAULT 0.0,           -- المديونية الحالية غير المسددة
     wallet_balance REAL DEFAULT 0.0,         -- رصيد المحفظة المتاح
-    monthly_target_cartons INTEGER DEFAULT 15, -- تارجت البونص الأسبوعي/الشهري بالكرتونة
-    achieved_target_cartons INTEGER DEFAULT 6, -- الكراتين المنجزة فعلياً
-    target_bonus_description TEXT DEFAULT 'اسحب 15 كرتونة زيت هذا الأسبوع واحصل على شرنك بيبسي هدية لمحلك',
+    monthly_target_cartons INTEGER DEFAULT 0,-- تارجت البونص الأسبوعي/الشهري بالكرتونة
+    achieved_target_cartons INTEGER DEFAULT 0,-- الكراتين المنجزة فعلياً
+    target_bonus_description TEXT DEFAULT '',
     is_verified INTEGER DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );

@@ -961,9 +961,9 @@ class HttpError extends Error {
     }
 }
 
-// 8. Create New Wholesale Order (مؤمن بـ SQLite Transaction كاملة + منع التلاعب بالأسعار والكميات)
+// 8. Create New Wholesale Order (مؤمن بـ SQLite Transaction كاملة + منع التلاعب بالأسعار والكميات + تطبيق الكوبونات)
 app.post('/api/orders', async (req, res) => {
-    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes } = req.body || {};
+    const { store_id, storeId, store_name, phone, zone_id, address_details, items, delivery_slot, payment_method, paymentMethod, notes, coupon_code } = req.body || {};
 
     if (!items || !Array.isArray(items) || !items.length) {
         return res.status(400).json({ error: "الطلبية فارغة، يرجى إضافة أصناف" });
@@ -975,6 +975,7 @@ app.post('/api/orders', async (req, res) => {
     const safeNotes = sanitizeText(notes, 300);
     const safeSlot = sanitizeText(delivery_slot, 50) || 'الفترة المسائية';
     const safeMethod = sanitizeText(payment_method || paymentMethod, 50) || 'كاش عند الاستلام';
+    const cleanCouponCode = sanitizeText(String(coupon_code || ''), 40).toUpperCase();
     const cleanZoneId = Math.max(1, parseInt(zone_id, 10) || 1);
     const explicitStoreId = parseInt(store_id || storeId, 10);
 
@@ -1017,7 +1018,7 @@ app.post('/api/orders', async (req, res) => {
             const prodMap = {};
             prodRows.forEach(p => { prodMap[p.id] = p; });
 
-            let totalAmount = 0;
+            let itemsSubtotal = 0;
             let totalCost = 0;
             let totalCartons = 0;
             const validatedItems = [];
@@ -1032,7 +1033,7 @@ app.post('/api/orders', async (req, res) => {
                 const itPrice = parseFloat(prod.wholesale_price) || 0;
                 const itCost = parseFloat(prod.cost_price) || (itPrice * 0.92);
 
-                totalAmount += (itPrice * itQty);
+                itemsSubtotal += (itPrice * itQty);
                 totalCost += (itCost * itQty);
                 totalCartons += itQty;
 
@@ -1049,6 +1050,38 @@ app.post('/api/orders', async (req, res) => {
             if (!validatedItems.length) {
                 throw new HttpError(400, "لا توجد أصناف صالحة مسجلة");
             }
+
+            // 2.5 التحقق من كوبون الخصم وتطبيقه داخل نفس المعاملة (إن وُجد)
+            let discountAmount = 0;
+            let appliedCouponCode = '';
+            let finalNotes = safeNotes;
+            if (cleanCouponCode) {
+                const coupon = await dbGetAsync(
+                    "SELECT * FROM coupons WHERE code = ? AND is_active = 1",
+                    [cleanCouponCode]
+                );
+                if (!coupon) {
+                    throw new HttpError(400, 'كود الخصم غير صحيح أو غير نشط');
+                }
+                const todayIso = new Date().toISOString().slice(0, 10);
+                if (coupon.expires_at && String(coupon.expires_at).slice(0, 10) < todayIso) {
+                    throw new HttpError(400, 'كود الخصم منتهي الصلاحية');
+                }
+                const minAmt = parseFloat(coupon.min_order_amount) || 0;
+                if (itemsSubtotal < minAmt) {
+                    throw new HttpError(400, `الحد الأدنى لتطبيق هذا الكوبون هو ${minAmt} ج.م`);
+                }
+                const rawDiscount = parseFloat(coupon.discount_amount) || 0;
+                if (coupon.discount_type === 'percent') {
+                    discountAmount = Math.min(itemsSubtotal, Math.round(itemsSubtotal * (rawDiscount / 100) * 100) / 100);
+                } else {
+                    discountAmount = Math.min(itemsSubtotal, Math.max(0, rawDiscount));
+                }
+                appliedCouponCode = coupon.code;
+                const couponNote = `كوبون: ${appliedCouponCode} (-${discountAmount} ج.م)`;
+                finalNotes = finalNotes ? `${finalNotes} | ${couponNote}` : couponNote;
+            }
+            const totalAmount = Math.max(0, Math.round((itemsSubtotal - discountAmount) * 100) / 100);
 
             // 3. التحقق الصارم من وجود التاجر وسقف الآجل ورصيد المحفظة داخل قفل BEGIN IMMEDIATE
             const storeInfo = await dbGetAsync(
@@ -1080,13 +1113,13 @@ app.post('/api/orders', async (req, res) => {
             // 4. إنشاء الطلب وتعيين الرقم التسلسلي الفريد IKH-YYYYMMDD-0001
             const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
             const tempOrderNum = `TMP-${crypto.randomUUID()}`;
-            const netProfit = Math.max(0, totalAmount - totalCost);
+            const netProfit = Math.max(0, Math.round((totalAmount - totalCost) * 100) / 100);
 
             const insOrder = await dbRunAsync(
                 `INSERT INTO orders
                  (order_number, store_id, zone_id, total_amount, total_cartons, total_cost, net_profit, returned_amount, status, payment_method, delivery_slot, driver_notes)
                  VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 'قيد التجهيز', ?, ?, ?)`,
-                [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, safeNotes]
+                [tempOrderNum, sId, cleanZoneId, totalAmount, totalCartons, totalCost, netProfit, safeMethod, safeSlot, finalNotes]
             );
             const orderId = insOrder.lastID;
             const orderNum = `IKH-${dateTag}-${String(orderId).padStart(4, '0')}`;
@@ -1141,6 +1174,8 @@ app.post('/api/orders', async (req, res) => {
                 orderId,
                 orderNum,
                 totalAmount,
+                discountAmount,
+                couponCode: appliedCouponCode,
                 totalCartons,
                 totalCost,
                 netProfit,
@@ -1154,6 +1189,8 @@ app.post('/api/orders', async (req, res) => {
             orderId: result.orderId,
             orderNumber: result.orderNum,
             totalAmount: result.totalAmount,
+            discountAmount: result.discountAmount,
+            couponCode: result.couponCode || null,
             totalCartons: result.totalCartons,
             totalCost: result.totalCost,
             netProfit: result.netProfit,
@@ -1162,6 +1199,7 @@ app.post('/api/orders', async (req, res) => {
         });
 
         const itemsText = result.validatedItems.map(it => `• ${it.name} × ${it.qty} كرتونة (${it.subtotal} ج.م)`).join('\n');
+        const discountLine = result.discountAmount > 0 ? `\n• <b>خصم الكوبون (${result.couponCode}):</b> -${result.discountAmount} ج.م` : '';
         notifyTelegramText(
             `<b>🛒 طلبية جملة جديدة وصلت المخزن!</b>\n` +
             `━━━━━━━━━━━━━━\n` +
@@ -1169,7 +1207,7 @@ app.post('/api/orders', async (req, res) => {
             `• <b>المحل:</b> ${safeStoreName}\n` +
             `• <b>الموبايل:</b> <code>${safePhone || 'غير مسجل'}</code>\n` +
             `• <b>العنوان:</b> ${safeAddress}\n` +
-            `• <b>إجمالي الكراتين:</b> ${result.totalCartons} كرتونة\n` +
+            `• <b>إجمالي الكراتين:</b> ${result.totalCartons} كرتونة${discountLine}\n` +
             `• <b>الإجمالي:</b> <b>${result.totalAmount.toLocaleString('ar-EG')} ج.م</b> (${safeMethod})\n` +
             `━━━━━━━━━━━━━━\n${itemsText}`
         );
@@ -1263,6 +1301,11 @@ app.post('/api/coupons/validate', checkCouponRateLimit, (req, res) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!coupon) return res.json({ valid: false, message: 'الكوبون غير صحيح أو منتهي الصلاحية' });
 
+        const todayIso = new Date().toISOString().slice(0, 10);
+        if (coupon.expires_at && String(coupon.expires_at).slice(0, 10) < todayIso) {
+            return res.json({ valid: false, message: 'كود الخصم منتهي الصلاحية' });
+        }
+
         const amount = parseFloat(order_amount) || 0;
         if (amount < coupon.min_order_amount) {
             return res.json({
@@ -1271,12 +1314,17 @@ app.post('/api/coupons/validate', checkCouponRateLimit, (req, res) => {
             });
         }
 
+        const computedDiscount = coupon.discount_type === 'percent'
+            ? Math.min(amount, Math.round(amount * ((parseFloat(coupon.discount_amount) || 0) / 100) * 100) / 100)
+            : Math.min(amount, Math.max(0, parseFloat(coupon.discount_amount) || 0));
+
         res.json({
             valid: true,
-            discount_amount: coupon.discount_amount,
+            discount_amount: computedDiscount,
+            discount_type: coupon.discount_type || 'fixed',
             code: coupon.code,
             description: coupon.description,
-            message: `تم تطبيق خصم ${coupon.discount_amount} ج.م بنجاح!`
+            message: `تم تطبيق خصم ${computedDiscount} ج.م بنجاح!`
         });
     });
 });
@@ -2551,10 +2599,111 @@ app.get('/api/driver/orders', requireDriverAuth, (req, res) => {
     });
 });
 
-// 17.2 تسجيل مرتجع فوري على باب المحل بسعر الفاتورة الأصلي التاريخي (مؤمن ضد التكرار وبصلاحية السائق أو المدير)
-app.post('/api/driver/orders/:id/return', requireDriverAuth, (req, res) => {
+// دالة موحدة ومحمية بـ SQLite Transaction لمعالجة المرتجع (كاش / آجل / محفظة)
+async function processOrderReturn({ orderId, prodId, qty, cleanReason, shouldRestock, driverId = 1 }) {
+    return runInTransaction(async () => {
+        const order = await dbGetAsync(
+            "SELECT id, order_number, store_id, payment_method, driver_notes, total_amount, total_cost FROM orders WHERE id = ?",
+            [orderId]
+        );
+        if (!order) {
+            throw new HttpError(404, "الطلبية غير موجودة");
+        }
+
+        const itemRow = await dbGetAsync(
+            "SELECT * FROM order_items WHERE order_id = ? AND product_id = ?",
+            [orderId, prodId]
+        );
+        if (!itemRow) {
+            throw new HttpError(404, "هذا الصنف غير موجود في أصل الفاتورة!");
+        }
+
+        const retRow = await dbGetAsync(
+            "SELECT COALESCE(SUM(returned_cartons), 0) as already_returned FROM order_returns WHERE order_id = ? AND product_id = ?",
+            [orderId, prodId]
+        );
+        const alreadyReturned = retRow ? retRow.already_returned : 0;
+        const remainingCartons = itemRow.quantity_cartons - alreadyReturned;
+
+        if (qty > remainingCartons) {
+            throw new HttpError(400, `الكمية المرتجعة (${qty}) أكبر من المتبقي بالفاتورة (${remainingCartons} كرتونة). تم ارتجاع ${alreadyReturned} كرتونة مسبقاً.`);
+        }
+
+        const originalUnitPrice = parseFloat(itemRow.unit_price) || 0;
+        const unitCost = parseFloat(itemRow.unit_cost) || (originalUnitPrice * 0.92);
+        const refundTotal = Math.round(originalUnitPrice * qty * 100) / 100;
+        const costReduction = Math.round(unitCost * qty * 100) / 100;
+
+        const insRet = await dbRunAsync(
+            `INSERT INTO order_returns (order_id, product_id, returned_cartons, original_unit_price, refund_total, return_reason, driver_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [orderId, prodId, qty, originalUnitPrice, refundTotal, cleanReason, driverId]
+        );
+
+        const updOrder = await dbRunAsync(
+            `UPDATE orders SET
+                total_amount = MAX(0, total_amount - ?),
+                returned_amount = returned_amount + ?,
+                total_cartons = MAX(0, total_cartons - ?),
+                total_cost = MAX(0, total_cost - ?),
+                net_profit = MAX(0, (total_amount - ?) - (total_cost - ?))
+             WHERE id = ?`,
+            [refundTotal, refundTotal, qty, costReduction, refundTotal, costReduction, orderId]
+        );
+        if (updOrder.changes !== 1) throw new Error('تعذر تحديث إجماليات الفاتورة');
+
+        if (shouldRestock) {
+            const updStock = await dbRunAsync(
+                "UPDATE products SET stock_cartons = stock_cartons + ? WHERE id = ?",
+                [qty, prodId]
+            );
+            if (updStock.changes !== 1) throw new Error('تعذر إعادة الكمية إلى المخزن');
+        }
+
+        const updTarget = await dbRunAsync(
+            "UPDATE stores SET achieved_target_cartons = MAX(0, achieved_target_cartons - ?) WHERE id = ?",
+            [qty, order.store_id]
+        );
+        if (updTarget.changes !== 1) throw new Error('تعذر تحديث تارجت التاجر');
+
+        const notesStr = String(order.driver_notes || '');
+        const isCredit = order.payment_method === 'آجل' || notesStr.includes('طريقة الدفع: آجل');
+        const isWallet = order.payment_method === 'محفظة' || notesStr.includes('طريقة الدفع: محفظة');
+
+        let refundedToWallet = false;
+        if (isCredit) {
+            await dbRunAsync(
+                "UPDATE stores SET current_debt = MAX(0, current_debt - ?) WHERE id = ?",
+                [refundTotal, order.store_id]
+            );
+        } else if (isWallet) {
+            const updWallet = await dbRunAsync(
+                "UPDATE stores SET wallet_balance = wallet_balance + ? WHERE id = ?",
+                [refundTotal, order.store_id]
+            );
+            if (updWallet.changes !== 1) throw new Error('تعذر رد مبلغ المرتجع إلى المحفظة');
+            await dbRunAsync(
+                "INSERT INTO wallet_transactions (store_id, type, amount, description) VALUES (?, 'استرداد مرتجع', ?, ?)",
+                [order.store_id, refundTotal, `استرداد مرتجع ${qty} كرتونة من فاتورة رقم ${order.order_number}`]
+            );
+            refundedToWallet = true;
+        }
+
+        return {
+            returnId: insRet.lastID,
+            originalUnitPrice,
+            refundTotal,
+            returnedCartons: qty,
+            refundedToWallet,
+            isCredit
+        };
+    });
+}
+
+// 17.2 تسجيل مرتجع فوري على باب المحل بسعر الفاتورة الأصلي التاريخي (مغلف بـ Transaction وبصلاحية السائق أو المدير)
+app.post('/api/driver/orders/:id/return', requireDriverAuth, async (req, res) => {
     const orderId = parseInt(req.params.id, 10);
-    const { product_id, returned_cartons, return_reason } = req.body;
+    const { product_id, returned_cartons, return_reason } = req.body || {};
 
     const qty = Math.max(1, parseInt(returned_cartons, 10) || 1);
     const prodId = parseInt(product_id, 10);
@@ -2564,80 +2713,30 @@ app.post('/api/driver/orders/:id/return', requireDriverAuth, (req, res) => {
         return res.status(400).json({ error: "بيانات المرتجع غير صحيحة" });
     }
 
-    db.serialize(() => {
-        // 1. فحص الصنف داخل الفاتورة نفسها وجلب سعر البيع التاريخي
-        const itemSql = `SELECT * FROM order_items WHERE order_id = ? AND product_id = ?`;
-        db.get(itemSql, [orderId, prodId], (err, itemRow) => {
-            if (err) return res.status(500).json({ error: err.message });
-            if (!itemRow) {
-                return res.status(404).json({ error: "هذا الصنف غير موجود في أصل الفاتورة!" });
-            }
-
-            // فحص إجمالي المرتجعات السابقة لنفس الصنف لمنع تكرار الارتجاع أو الاحتيال
-            db.get("SELECT COALESCE(SUM(returned_cartons), 0) as already_returned FROM order_returns WHERE order_id = ? AND product_id = ?", [orderId, prodId], (errRet, retRow) => {
-                if (errRet) return res.status(500).json({ error: errRet.message });
-                const alreadyReturned = retRow ? retRow.already_returned : 0;
-                const remainingCartons = itemRow.quantity_cartons - alreadyReturned;
-
-                if (qty > remainingCartons) {
-                    return res.status(400).json({ 
-                        error: `الكمية المرتجعة (${qty}) أكبر من المتبقي بالفاتورة (${remainingCartons} كرتونة). تم ارتجاع ${alreadyReturned} كرتونة مسبقاً.` 
-                    });
-                }
-
-                const originalUnitPrice = itemRow.unit_price; // سعر البيع في الفاتورة التاريخية
-                const unitCost = itemRow.unit_cost || (originalUnitPrice * 0.92);
-                const refundTotal = originalUnitPrice * qty;
-                const costReduction = unitCost * qty;
-
-                // 2. تسجيل المرتجع في جدول order_returns
-                const insertReturnSql = `
-                    INSERT INTO order_returns (order_id, product_id, returned_cartons, original_unit_price, refund_total, return_reason, driver_id)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                `;
-                db.run(insertReturnSql, [orderId, prodId, qty, originalUnitPrice, refundTotal, cleanReason], function(err2) {
-                    if (err2) return res.status(500).json({ error: err2.message });
-                    const returnId = this.lastID;
-
-                    // 3. تعديل الفاتورة: خصم قيمة المرتجع وتعديل التكلفة وصافي الربح
-                    const updateOrderSql = `
-                        UPDATE orders SET 
-                            total_amount = MAX(0, total_amount - ?),
-                            returned_amount = returned_amount + ?,
-                            total_cartons = MAX(0, total_cartons - ?),
-                            total_cost = MAX(0, total_cost - ?),
-                            net_profit = MAX(0, (total_amount - ?) - (total_cost - ?))
-                        WHERE id = ?
-                    `;
-                    db.run(updateOrderSql, [refundTotal, refundTotal, qty, costReduction, refundTotal, costReduction, orderId], function(err3) {
-                        if (err3) return res.status(500).json({ error: err3.message });
-
-                        // 4. إعادة الكراتين إلى مخزن السيرفر
-                        db.run("UPDATE products SET stock_cartons = stock_cartons + ? WHERE id = ?", [qty, prodId]);
-
-                        // 5. تعديل حساب العميل (تخفيض التارجت والآجل إن وجد)
-                        db.get("SELECT store_id, payment_method FROM orders WHERE id = ?", [orderId], (err4, ord) => {
-                            if (ord) {
-                                db.run("UPDATE stores SET achieved_target_cartons = MAX(0, achieved_target_cartons - ?) WHERE id = ?", [qty, ord.store_id]);
-                                if (ord.payment_method === 'آجل') {
-                                    db.run("UPDATE stores SET current_debt = MAX(0, current_debt - ?) WHERE id = ?", [refundTotal, ord.store_id]);
-                                }
-                            }
-
-                            res.json({
-                                success: true,
-                                returnId: returnId,
-                                originalUnitPrice: originalUnitPrice,
-                                refundTotal: refundTotal,
-                                returnedCartons: qty,
-                                message: `تم تسجيل مرتجع ${qty} كرتونة بسعر الفاتورة (${originalUnitPrice} ج.م) وخصم ${refundTotal} ج.م من كاش الفاتورة وإعادة البضاعة للمخزن!`
-                            });
-                        });
-                    });
-                });
-            });
+    try {
+        const result = await processOrderReturn({
+            orderId,
+            prodId,
+            qty,
+            cleanReason,
+            shouldRestock: true,
+            driverId: 1
         });
-    });
+        const settleMsg = result.refundedToWallet
+            ? `وإعادة ${result.refundTotal} ج.م إلى محفظة التاجر`
+            : result.isCredit
+                ? `وخصم ${result.refundTotal} ج.م من مديونية الآجل`
+                : `وخصم ${result.refundTotal} ج.م من كاش الفاتورة`;
+        res.json({
+            success: true,
+            ...result,
+            message: `تم تسجيل مرتجع ${qty} كرتونة بسعر الفاتورة (${result.originalUnitPrice} ج.م) ${settleMsg} وإعادة البضاعة للمخزن!`
+        });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+        console.error('[POST /api/driver/orders/:id/return Rolled Back]', err.message);
+        res.status(500).json({ error: 'تعذر تسجيل المرتجع وتم التراجع عن التغييرات لحماية البيانات' });
+    }
 });
 
 // 17.2 جلب كافة المرتجعات للوحة التحكم
@@ -2656,9 +2755,9 @@ app.get('/api/admin/returns', requireAdminAuth, (req, res) => {
     });
 });
 
-// 17.2.1 تسجيل مرتجع بضاعة أو تالف من لوحة التحكم الذكية (محمي)
-app.post('/api/admin/returns', requireAdminAuth, (req, res) => {
-    const { order_id, product_id, returned_cartons, return_reason, restock_option } = req.body;
+// 17.2.1 تسجيل مرتجع بضاعة أو تالف من لوحة التحكم الذكية (مغلف بـ Transaction ومحمي)
+app.post('/api/admin/returns', requireAdminAuth, async (req, res) => {
+    const { order_id, product_id, returned_cartons, return_reason, restock_option } = req.body || {};
     const orderId = parseInt(order_id, 10);
     const prodId = parseInt(product_id, 10);
     const qty = Math.max(1, parseInt(returned_cartons, 10) || 1);
@@ -2669,88 +2768,33 @@ app.post('/api/admin/returns', requireAdminAuth, (req, res) => {
         return res.status(400).json({ error: "بيانات المرتجع غير مكتملة أو غير صالحة" });
     }
 
-    db.serialize(() => {
-        // 1. فحص الصنف داخل الفاتورة نفسها
-        const itemSql = `SELECT * FROM order_items WHERE order_id = ? AND product_id = ?`;
-        db.get(itemSql, [orderId, prodId], (err, itemRow) => {
-            if (err) return res.status(500).json({ error: err.message });
-            if (!itemRow) {
-                return res.status(404).json({ error: "هذا الصنف غير مسجل في أصل هذه الفاتورة!" });
-            }
-
-            // فحص إجمالي المرتجعات السابقة لنفس الصنف
-            db.get("SELECT COALESCE(SUM(returned_cartons), 0) as already_returned FROM order_returns WHERE order_id = ? AND product_id = ?", [orderId, prodId], (errRet, retRow) => {
-                if (errRet) return res.status(500).json({ error: errRet.message });
-                const alreadyReturned = retRow ? retRow.already_returned : 0;
-                const remainingCartons = itemRow.quantity_cartons - alreadyReturned;
-
-                if (qty > remainingCartons) {
-                    return res.status(400).json({
-                        error: `الكمية المطلوب إرجاعها (${qty}) أكبر من المتبقي بالفاتورة (${remainingCartons} كرتونة). تم إرجاع ${alreadyReturned} كرتونة سابقاً.`
-                    });
-                }
-
-                const originalUnitPrice = itemRow.unit_price;
-                const unitCost = itemRow.unit_cost || (originalUnitPrice * 0.92);
-                const refundTotal = originalUnitPrice * qty;
-                const costReduction = unitCost * qty;
-
-                // 2. تسجيل المرتجع في جدول order_returns
-                const insertReturnSql = `
-                    INSERT INTO order_returns (order_id, product_id, returned_cartons, original_unit_price, refund_total, return_reason, driver_id)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                `;
-                db.run(insertReturnSql, [orderId, prodId, qty, originalUnitPrice, refundTotal, cleanReason], function(err2) {
-                    if (err2) return res.status(500).json({ error: err2.message });
-                    const returnId = this.lastID;
-
-                    // 3. تعديل الفاتورة: خصم قيمة المرتجع وتعديل التكلفة وصافي الربح
-                    const updateOrderSql = `
-                        UPDATE orders SET 
-                            total_amount = MAX(0, total_amount - ?),
-                            returned_amount = returned_amount + ?,
-                            total_cartons = MAX(0, total_cartons - ?),
-                            total_cost = MAX(0, total_cost - ?),
-                            net_profit = MAX(0, (total_amount - ?) - (total_cost - ?))
-                        WHERE id = ?
-                    `;
-                    db.run(updateOrderSql, [refundTotal, refundTotal, qty, costReduction, refundTotal, costReduction, orderId], function(err3) {
-                        if (err3) return res.status(500).json({ error: err3.message });
-
-                        // 4. إعادة الكراتين للمخزن إذا كانت صالحة وليست تالفة
-                        if (shouldRestock) {
-                            db.run("UPDATE products SET stock_cartons = stock_cartons + ? WHERE id = ?", [qty, prodId]);
-                        }
-
-                        // 5. تعديل حساب العميل (تخفيض التارجت والآجل إن وجد)
-                        db.get("SELECT store_id, payment_method FROM orders WHERE id = ?", [orderId], (err4, ord) => {
-                            if (ord) {
-                                db.run("UPDATE stores SET achieved_target_cartons = MAX(0, achieved_target_cartons - ?) WHERE id = ?", [qty, ord.store_id]);
-                                if (ord.payment_method === 'آجل') {
-                                    db.run("UPDATE stores SET current_debt = MAX(0, current_debt - ?) WHERE id = ?", [refundTotal, ord.store_id]);
-                                }
-                            }
-
-                            const restockMsg = shouldRestock ? 'وتم إعادة الكراتين للمخزن' : 'وتم تسجيلها كهالك تالف دون إعادتها للرصيد';
-                            res.json({
-                                success: true,
-                                returnId: returnId,
-                                refundTotal: refundTotal,
-                                returnedCartons: qty,
-                                message: `تم تسجيل مرتجع ${qty} كرتونة بنجاح وخصم ${refundTotal.toLocaleString('ar-EG')} ج.م من الفاتورة ${restockMsg}!`
-                            });
-                        });
-                    });
-                });
-            });
+    try {
+        const result = await processOrderReturn({
+            orderId,
+            prodId,
+            qty,
+            cleanReason,
+            shouldRestock,
+            driverId: 1
         });
-    });
+        const restockMsg = shouldRestock ? 'وتم إعادة الكراتين للمخزن' : 'وتم تسجيلها كهالك تالف دون إعادتها للرصيد';
+        const refundMsg = result.refundedToWallet ? ' وردّ المبلغ إلى محفظة التاجر' : result.isCredit ? ' وخفض مديونية الآجل' : '';
+        res.json({
+            success: true,
+            ...result,
+            message: `تم تسجيل مرتجع ${qty} كرتونة بنجاح وخصم ${result.refundTotal.toLocaleString('ar-EG')} ج.م من الفاتورة${refundMsg} ${restockMsg}!`
+        });
+    } catch (err) {
+        if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+        console.error('[POST /api/admin/returns Rolled Back]', err.message);
+        res.status(500).json({ error: 'تعذر تسجيل المرتجع وتم التراجع عن التغييرات لحماية البيانات' });
+    }
 });
 
 // 17.3 تسليم الطلبية وتحصيل الكاش وإغلاق الفاتورة مع حساب الأرباح (مؤمن ضد التكرار وبصلاحية السائق أو المدير)
 app.post('/api/driver/orders/:id/deliver', requireDriverAuth, (req, res) => {
     const orderId = parseInt(req.params.id, 10);
-    const { collected_cash, driver_notes } = req.body;
+    const { collected_cash, driver_notes } = req.body || {};
 
     if (isNaN(orderId) || orderId <= 0) {
         return res.status(400).json({ error: "معرف الطلبية غير صالح" });
@@ -2766,22 +2810,29 @@ app.post('/api/driver/orders/:id/deliver', requireDriverAuth, (req, res) => {
         }
 
         const newStatus = (order.returned_amount > 0) ? 'تم التسليم مع مرتجع جزئي' : 'تم التسليم بالكامل';
-        const finalCash = Math.max(0, (collected_cash !== undefined && collected_cash !== null) ? parseFloat(collected_cash) : order.total_amount);
+        const notesStr = String(order.driver_notes || '');
+        const isNonCash = order.payment_method === 'آجل' || order.payment_method === 'محفظة'
+            || notesStr.includes('طريقة الدفع: آجل') || notesStr.includes('طريقة الدفع: محفظة');
+        const finalCash = isNonCash
+            ? 0
+            : Math.max(0, (collected_cash !== undefined && collected_cash !== null) ? parseFloat(collected_cash) : order.total_amount);
         const cleanNotes = sanitizeText(driver_notes, 200);
 
         const sql = `
             UPDATE orders SET 
                 status = ?,
                 delivered_at = CURRENT_TIMESTAMP,
-                driver_notes = COALESCE(?, driver_notes)
+                driver_notes = COALESCE(NULLIF(?, ''), driver_notes)
             WHERE id = ?
         `;
 
         db.run(sql, [newStatus, cleanNotes, orderId], function(err2) {
             if (err2) return res.status(500).json({ error: err2.message });
 
-            // تحديث كاش التروسيكل المحصل
-            db.run("UPDATE tricycle_runs SET total_cash_collected = total_cash_collected + ? WHERE status = 'جاري التوزيع'", [finalCash]);
+            // تحديث كاش التروسيكل المحصل للطلبات النقدية فقط
+            if (finalCash > 0) {
+                db.run("UPDATE tricycle_runs SET total_cash_collected = total_cash_collected + ? WHERE status = 'جاري التوزيع'", [finalCash]);
+            }
 
             res.json({
                 success: true,

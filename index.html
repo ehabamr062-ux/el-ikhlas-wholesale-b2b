@@ -4083,7 +4083,7 @@
             if (tbody) {
                 if (o.items && Array.isArray(o.items) && o.items.length > 0) {
                     tbody.innerHTML = o.items.map(it => {
-                        const q = it.quantity || 1;
+                        const q = Number(it.quantity_cartons ?? it.quantity ?? 1);
                         const p = Number(it.unit_price || it.wholesale_price || 0);
                         const tot = q * p;
                         return `
@@ -4144,7 +4144,7 @@
             let itemsText = '';
             if (o.items && Array.isArray(o.items) && o.items.length > 0) {
                 itemsText = o.items.map((it, idx) => {
-                    const q = it.quantity || 1;
+                    const q = Number(it.quantity_cartons ?? it.quantity ?? 1);
                     const p = Number(it.unit_price || it.wholesale_price || 0).toLocaleString('ar-EG');
                     const tot = (q * Number(it.unit_price || it.wholesale_price || 0)).toLocaleString('ar-EG');
                     return `${idx + 1}️⃣ *${it.product_name}*\n   📦 ${q} كرتونة × ${p} ج.م = ${tot} ج.م`;
