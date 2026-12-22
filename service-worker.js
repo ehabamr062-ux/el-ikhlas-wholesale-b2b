@@ -1,4 +1,4 @@
-const CACHE_NAME = 'el-ikhlas-b2b-v1.0.27';
+const CACHE_NAME = 'el-ikhlas-b2b-v1.0.28';
 const STATIC_ASSETS = [
   './',
   './index.html',

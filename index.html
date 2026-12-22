@@ -7356,16 +7356,16 @@ ${itemsText}
             }
         }
 
-        // بدء النظام والتحديث التلقائي كل 6 ثوانٍ
+        // بدء النظام والتحديث التلقائي كل 30 ثانية
         document.addEventListener('DOMContentLoaded', () => {
             checkAdminAuth();
             setInterval(() => {
                 const token = localStorage.getItem('ikhlas_admin_token');
-                if (token) {
+                if (token && document.visibilityState === 'visible') {
                     loadOrders();
                     loadStats();
                 }
-            }, 6000);
+            }, 30000);
         });
     </script>
 <script>
