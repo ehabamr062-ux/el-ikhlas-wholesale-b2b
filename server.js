@@ -1613,12 +1613,24 @@ app.post('/api/products', requireRoles('warehouse'), async (req, res) => {
     const cleanImg = typeof image_url === 'string' ? image_url.trim() : '';
     const cleanUnitsJson = typeof units_json === 'string' ? units_json : JSON.stringify(Array.isArray(units_json) ? units_json : []);
 
+    // قسم صالح دائمًا: لو القسم المرسل غير موجود نستخدم أول قسم، ولو لا توجد أقسام ننشئ «عام»
+    let validCategoryId = parseInt(category_id, 10) || 0;
+    const catRow = validCategoryId ? await dbGetAsync("SELECT id FROM categories WHERE id = ?", [validCategoryId]).catch(() => null) : null;
+    if (!catRow) {
+        const firstCat = await dbGetAsync("SELECT id FROM categories ORDER BY id ASC LIMIT 1").catch(() => null);
+        if (firstCat) validCategoryId = firstCat.id;
+        else {
+            const ins = await dbRunAsync("INSERT INTO categories (name, icon, display_order) VALUES ('عام', 'folder', 1)").catch(() => null);
+            validCategoryId = ins ? ins.lastID : null;
+        }
+    }
+
     const sql = `INSERT INTO products 
         (category_id, name, brand, barcode, unit_description, pieces_per_carton, wholesale_price, cost_price, retail_suggested_price, stock_cartons, min_order_cartons, image_url, units_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     
     db.run(sql, [
-        parseInt(category_id, 10) || 1,
+        validCategoryId,
         cleanName,
         cleanBrand,
         cleanBarcode,
